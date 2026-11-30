@@ -771,6 +771,13 @@ reported, and a `message` saying what each reader reads:
 | `OYL_FIX_CHOMP` | a block scalar ending the input without a line break: `\|-` (or a line break added) |
 | `OYL_FIX_MERGE` | a key go-yaml v2's merge overrides, commented out |
 | `OYL_FIX_INDENT` | a quoted scalar's or flow collection's line not indented past its block, indented |
+| `OYL_FIX_BREAK` | a NEL, LS or PS: a line break to PyYAML and go-yaml v2, a character to YAML 1.2; reported only |
+
+Some of what libyaml's scanner reads otherwise than YAML 1.2 is reported
+and left, not modelled: in a flow collection, a `?` or `:` starting plain
+text (`[?yes]` is a mapping to PyYAML), and to go-yaml v2 a `:` after plain
+text with no blank after it (`{on:}` has the key `on:`); and NEL, LS and
+PS anywhere.
 
 ---
 

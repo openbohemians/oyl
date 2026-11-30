@@ -566,7 +566,7 @@ static bool upgrade_once(const char *yaml, size_t len, int reader, unsigned flag
     *fixed = 0;
     for (size_t i = 0; st == OYL_OK && i < *nf; i++) {
         const oyl_fix *f = &(*fx)[i];
-        if (!f->message || f->kind < OYL_FIX_SCALAR || f->kind > OYL_FIX_INDENT) __builtin_trap();
+        if (!f->message || f->kind < OYL_FIX_SCALAR || f->kind > OYL_FIX_BREAK) __builtin_trap();
         if (f->fixed) (*fixed)++;
     }
     oyl_parser_free(p);

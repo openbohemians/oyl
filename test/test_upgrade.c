@@ -196,6 +196,54 @@ static void test_scalars(void) {
 
 static void test_reported(void) {
     printf("test_reported:\n");
+    /* plain text in flow that libyaml's scanner reads otherwise (found in
+     * review): a '?' or ':' starting it, and to go-yaml v2 a ':' after it
+     * with no blank after that */
+    struct { const char *in; int reader; unsigned flags; const char *says; } flows[] = {
+        { "[?yes]\n",          UNKNOWN, 0, "'?' starting" },
+        { "[?yes]\n",          PYYAML,  0, "'?' starting" },
+        { "[!!null :x]\n",     PYYAML,  1, "':' starting" },
+        { "{a: 1, on:}\n",     GOYAML2, 0, "go-yaml v2 reads it as part of the text" },
+        { "[0777:, x]\n",      GOYAML2, 1, "go-yaml v2 reads it as part of the text" },
+        { "{yes :}\n",         GOYAML2, 0, "go-yaml v2 reads it as part of the text" },
+        { "[x:]\n",            GOYAML2, 0, "go-yaml v2 reads it as part of the text" },
+        { "[on:]\n",           UNKNOWN, 0, "go-yaml v2 reads it as part of the text" },
+    };
+    for (size_t i = 0; i < sizeof flows / sizeof flows[0]; i++) {
+        result f = upgrade(flows[i].in, flows[i].reader, flows[i].flags);
+        char msg[96];
+        snprintf(msg, sizeof msg, "flow case %zu: %s", i, flows[i].in);
+        ASSERT(f.status == OYL_OK && strcmp(f.out, flows[i].in) == 0 && f.nfixes == 1 && !f.fixed &&
+               f.fixes[0].kind == OYL_FIX_SCALAR && strstr(f.texts[0][2], flows[i].says), msg);
+    }
+    result f = upgrade("[x:]\n", PYYAML, 0);
+    ASSERT(f.status == OYL_OK && f.nfixes == 0, "[x:] to PyYAML, as YAML 1.2 reads it");
+    f = upgrade("{a: on, b: [c, yes]}\n", GOYAML2, 0);
+    ASSERT(f.status == OYL_OK && strcmp(f.out, "{a: true, b: [c, true]}\n") == 0, "flow otherwise rewritten");
+
+    /* NEL, LS and PS: line breaks to libyaml (found in review) */
+    struct { const char *in, *out; size_t nfixes; } breaks[] = {
+        { "c: \"m\xc2\x85n\"\n",         "c: \"m\xc2\x85n\"\n", 1 },
+        { "e: 'm\xc2\x85n'\n",             "e: 'm\xc2\x85n'\n", 1 },
+        { "h: x\xc2\x85  y\n",             "h: x\xc2\x85  y\n", 1 },
+        { "k: on\xe2\x80\xa8\n",          "k: on\xe2\x80\xa8\n", 1 },
+        { "k: on\xe2\x80\xa9 x\n",        "k: on\xe2\x80\xa9 x\n", 1 },
+        { "a: yes # c\xc2\x85" "b: 2\n",  "a: true # c\xc2\x85" "b: 2\n", 2 },
+    };
+    for (size_t i = 0; i < sizeof breaks / sizeof breaks[0]; i++) {
+        f = upgrade(breaks[i].in, PYYAML, 0);
+        char msg[96];
+        snprintf(msg, sizeof msg, "break case %zu", i);
+        bool told = false;
+        for (size_t k = 0; k < f.nfixes; k++)
+            told |= f.fixes[k].kind == OYL_FIX_BREAK && !f.fixes[k].fixed && strstr(f.texts[k][2], "line break");
+        ASSERT(f.status == OYL_OK && strcmp(f.out, breaks[i].out) == 0 && f.nfixes == breaks[i].nfixes && told,
+               msg);
+    }
+    /* ... nor commented out, as go-yaml v2's merge overrides it */
+    f = upgrade("b: &b {k: 1}\nm:\n  k: 2 # \xc2\x85x\n  <<: *b\n", GOYAML2, 0);
+    ASSERT(f.status == OYL_OK && strcmp(f.out, "b: &b {k: 1}\nm:\n  k: 2 # \xc2\x85x\n  <<: *b\n") == 0,
+           "a pair holding a NEL isn't commented out");
     /* an int beyond 64 bits read otherwise, with no spelling: reported */
     result b = upgrade("k: -02000000000000000000000\n", PYYAML, 0);
     ASSERT(b.status == OYL_OK && b.nfixes == 1 && !b.fixed &&

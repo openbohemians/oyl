@@ -895,6 +895,9 @@ typedef enum {
     OYL_FIX_CHOMP,       /**< a block scalar ending the input without a line break */
     OYL_FIX_MERGE,       /**< a key go-yaml v2's merge overrides, commented out */
     OYL_FIX_INDENT,      /**< a quoted scalar's or flow collection's line, indented */
+    OYL_FIX_BREAK,       /**< NEL, LS or PS: a line break to PyYAML and go-yaml v2 (libyaml),
+                              a character to YAML 1.2; reported, and a scalar holding
+                              one left */
 } oyl_fix_kind;
 
 /** One change, or one difference left as it was. */
@@ -938,6 +941,9 @@ enum {
  *  is indented, and a key go-yaml v2's merge overrides is commented out.
  *  Each is in @p fixes, with what can't be fixed left as it was: a rewrite
  *  never changes how many keys a mapping has to a reader of the source.
+ *  What libyaml's scanner reads otherwise than YAML 1.2 is reported, not
+ *  modelled: NEL, LS and PS (OYL_FIX_BREAK), and in flow a '?' or ':'
+ *  starting plain text, or to go-yaml v2 a ':' after it before a non-blank.
  *  An int beyond 64 bits is compared by its value. The
  *  output is then read in every reader and YAML 1.2: if any scalar reads
  *  otherwise than decided, or a mapping has another number of keys,

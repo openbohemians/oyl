@@ -629,6 +629,72 @@ static const char *src_name(const upgrade *u) {
 static bool mergeable(const oyl_tree *t, uint32_t m, uint32_t v);
 static bool chomp_keeps_text(const upgrade *u, const oyl_node *n);
 
+/* A plain scalar in a flow collection, its text input[tok, end): where
+ * libyaml's scanner reads it otherwise than YAML 1.2, why, else NULL. In
+ * flow, a '?' or ':' starting a token is an indicator to it, whatever
+ * follows; and to go-yaml v2's (an older libyaml's), a ':' ends a plain
+ * scalar only before a blank, so it takes in one a ',', ']' or '}' follows. */
+static const char *flow_token(const upgrade *u, size_t tok, size_t end) {
+    char c = u->in[tok];
+    if ((c == '?' || c == ':') && tok + 1 < u->len && !oyl_is_blank_or_break((uint8_t)u->in[tok + 1]))
+        return c == '?' ? "a '?' starting plain text in a flow collection: PyYAML and go-yaml v2 read a key "
+                          "indicator, YAML 1.2 text: left"
+                        : "a ':' starting plain text in a flow collection: PyYAML and go-yaml v2 read a value "
+                          "indicator, YAML 1.2 text: left";
+    bool go = false;
+    for (int r = 0; r < u->nsrc; r++) go |= u->src[r].schema == oyl_schema_goyaml2();
+    if (!go) return NULL;
+    size_t p = end;
+    while (p < u->len && oyl_is_blank_or_break((uint8_t)u->in[p])) p++;
+    if (p + 1 < u->len && u->in[p] == ':' && !oyl_is_blank_or_break((uint8_t)u->in[p + 1]))
+        return "a ':' after plain text in a flow collection, with no blank after it: go-yaml v2 reads it as "
+               "part of the text, YAML 1.2 as a value indicator: left";
+    return NULL;
+}
+
+/* NEL, LS or PS at input[i]: its length, else 0 */
+static size_t odd_break(const upgrade *u, size_t i) {
+    const unsigned char *s = (const unsigned char *)u->in;
+    if (i + 1 < u->len && s[i] == 0xC2 && s[i + 1] == 0x85) return 2;
+    if (i + 2 < u->len && s[i] == 0xE2 && s[i + 1] == 0x80 && (s[i + 2] == 0xA8 || s[i + 2] == 0xA9)) return 3;
+    return 0;
+}
+
+/* NEL, LS and PS are line breaks to PyYAML and go-yaml v2 (libyaml)
+ * wherever they are: folded or kept in a scalar as a line break is, and
+ * ending a comment, so the rest of its line is read. YAML 1.2 reads each
+ * as a character. None can be written so all read it alike: each is
+ * reported, the scalar holding it left. */
+static void odd_breaks(upgrade *u) {
+    size_t k = 0;
+    uint32_t i = 0;
+    for (size_t o = 0; o < u->len && !u->oom; o++) {
+        size_t w = (unsigned char)u->in[o] >= 0xC2 ? odd_break(u, o) : 0;
+        if (!w || !u->ndocs) continue;
+        while (k + 1 < u->ndocs && u->docs[k + 1].tree->base <= o) {
+            k++;
+            i = 0;
+        }
+        doc *d = &u->docs[k];
+        const oyl_tree *t = d->tree;
+        if (!d->left) {
+            while (i < t->len && (t->nodes[i].kind != OYL_NODE_SCALAR || t->base + t->nodes[i].end <= o)) i++;
+            bool in = i < t->len && t->base + t->nodes[i].start <= o;
+            if (in) {
+                d->plan[i].what = N_SKIP;
+                d->plan[i].told = true;
+            }
+            const char *name = w == 2 ? "NEL (U+0085)" : u->in[o + 2] == '\xA8' ? "LS (U+2028)" : "PS (U+2029)";
+            add_fix(u, OYL_FIX_BREAK, o, o + w, (oyl_str){ NULL, 0 }, false,
+                    keepf(u, in ? "a %s in a scalar: PyYAML and go-yaml v2 read a line break, YAML 1.2 the "
+                                  "character: left"
+                                : "a %s: PyYAML and go-yaml v2 read a line break (one ends a comment), YAML 1.2 "
+                                  "the character: left", name));
+        }
+        o += w - 1;
+    }
+}
+
 /* Decide scalar i of doc d: rewrite it, or report it, or nothing */
 static void decide_one(upgrade *u, doc *d, uint32_t i) {
     const oyl_tree *t = d->tree;
@@ -638,6 +704,18 @@ static void decide_one(upgrade *u, doc *d, uint32_t i) {
     oyl_str own = explicit_tag(t, i);
     oyl_scalar_style style = (oyl_scalar_style)n->style;
     bool is_key = (n->flags & OYL_NODE_KEY) != 0;
+
+    /* a plain scalar in a flow collection that libyaml's scanner, and so
+     * PyYAML and go-yaml v2, takes otherwise than YAML 1.2: left */
+    if (style == OYL_SCALAR_PLAIN && text.len && n->parent && (t->nodes[i - n->parent].flags & OYL_NODE_FLOW)) {
+        size_t tok = token_start(u, t->base + n->start, t->base + n->end);
+        const char *why = flow_token(u, tok, token_end(u, tok, t->base + n->end));
+        if (why) {
+            pl->what = N_SKIP;
+            add_fix(u, OYL_FIX_SCALAR, tok, token_end(u, tok, t->base + n->end), (oyl_str){ NULL, 0 }, false, why);
+            return;
+        }
+    }
 
     reading s[2], c = read_as(u, &u->core, text, style, own);
     memset(s, 0, sizeof s);
@@ -755,6 +833,7 @@ static void decide_one(upgrade *u, doc *d, uint32_t i) {
 }
 
 static void decide(upgrade *u, doc *d, uint32_t i) {
+    if (d->plan[i].told) return;   /* left already: it holds a NEL (odd_breaks) */
     size_t had = u->nfixes;
     decide_one(u, d, i);
     if (d->plan[i].what == N_SKIP && u->nfixes > had) d->plan[i].told = true;
@@ -965,6 +1044,9 @@ static bool comment_out(upgrade *u, doc *d, uint32_t m, uint32_t k, uint32_t v) 
     for (size_t i = from; i < to; i++)
         if (oyl_is_control((uint8_t)u->in[i]) && !oyl_is_break((uint8_t)u->in[i])) return false;
     if (oyl_find_unprintable(u->in + from, to - from) < to - from) return false;
+    /* nor a NEL, LS or PS, which ends a comment to libyaml */
+    for (size_t i = from; i < to; i++)
+        if (odd_break(u, i)) return false;
     /* "# " before each line's first character */
     u->slen = 0;
     size_t i = from;
@@ -2073,6 +2155,7 @@ static oyl_status run(upgrade *u, oyl_str *out) {
     u->eof_at = SIZE_MAX;
     for (size_t h = 0; h < u->nheard; h++)
         if (u->heard[h].msg == oyl_msg_eof_no_break) u->eof_at = u->heard[h].offset;
+    odd_breaks(u);
     for (size_t k = 0; k < u->ndocs && !u->oom && !u->limit; k++) {
         doc *d = &u->docs[k];
         const oyl_tree *t = d->tree;

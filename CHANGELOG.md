@@ -4,6 +4,14 @@
 
 ### Added
 
+- **`OYL_FIX_BREAK`: `oyl_upgrade` reports NEL, LS and PS.** U+0085,
+  U+2028 and U+2029 are line breaks to PyYAML and go-yaml v2 (libyaml
+  reads them so everywhere), and characters to YAML 1.2. In a scalar they
+  fold or are kept as a line break is, so `"m\u0085n"` is `m n` to PyYAML
+  and keeps its NEL in YAML 1.2; in a comment one ends the comment, and
+  the rest of the line is read as data. No text reads alike in both, so
+  each is reported (not fixed), the scalar holding it is left, and a
+  pair holding one isn't commented out. Found in review.
 - **`oyl_emitter_take`: the output handed over between documents.** The
   emitter kept a stream's whole output until the end; a program can now
   take it after each document and write it out, so a stream of many
@@ -63,6 +71,14 @@
   `-0x1F` as -31, as PyYAML and go-yaml v2 do, but YAML 1.2.2's Core reads
   a string there, so the file was left as it was. Such an int is written
   in decimal now (`-31`), or without its `+` (`0x1F`). Found in review.
+- **`oyl_upgrade` reports plain text in flow that libyaml reads
+  otherwise.** In a flow collection libyaml takes a `?` or `:` starting a
+  token as an indicator whatever follows, so `[?yes]` is `[{True: None}]`
+  to PyYAML and go-yaml v2 and `["?yes"]` to YAML 1.2; and go-yaml v2's
+  scanner ends plain text at a `:` only before a blank, so `{a: 1, on:}`
+  has the key `on:` to it. Oyl reads these as YAML 1.2 does, so the
+  upgrade rewrote `on` to `"on"`, a key go-yaml v2 then read otherwise.
+  Each is left and reported now. Found in review.
 - **`oyl_upgrade` no longer skips its checks when merges are costly.** Past
   the tree's bound on working out merges, a key lookup answered "not found"
   and the key counts were skipped, by the upgrade and by its own check of
