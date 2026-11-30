@@ -553,10 +553,10 @@ static const oyl_dialect *reader_dialect(int reader) {
     return reader == 1 || reader == 3 ? oyl_dialect_yaml11() : reader == 2 ? oyl_dialect_goyaml2() : NULL;
 }
 
-static bool upgrade_once(const char *yaml, size_t len, int reader, unsigned flags, oyl_arena *a,
-                         oyl_str *out, size_t *fixed, const oyl_fix **fx, size_t *nf) {
+static oyl_status upgrade_once(const char *yaml, size_t len, int reader, unsigned flags, oyl_arena *a,
+                               oyl_str *out, size_t *fixed, const oyl_fix **fx, size_t *nf) {
     oyl_parser *p = oyl_parser_new(yaml, len, a);
-    if (!p) return false;
+    if (!p) return OYL_ERR_MEMORY;
     oyl_parser_set_max_events(p, MAX_EVENTS);
     oyl_parser_set_warn(p, check_warning, NULL);
     if (reader_dialect(reader)) oyl_parser_set_dialect(p, reader_dialect(reader));
@@ -570,7 +570,7 @@ static bool upgrade_once(const char *yaml, size_t len, int reader, unsigned flag
         if (f->fixed) (*fixed)++;
     }
     oyl_parser_free(p);
-    return st == OYL_OK;
+    return st;
 }
 
 static bool space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
@@ -626,23 +626,26 @@ static void check_upgrade(const char *yaml, size_t len, uint8_t opts) {
     int reader = (opts >> 6) & 3;
     unsigned flags = (reader == 3 ? OYL_UPGRADE_KEYS_KEEP_VALUE | OYL_UPGRADE_VALUES_KEEP_TEXT : 0) |
                      (opts & 1 ? OYL_UPGRADE_KEYS_KEEP_VALUE : 0) |
-                     (opts & 2 ? OYL_UPGRADE_VALUES_KEEP_TEXT : 0);
+                     (opts & 2 ? OYL_UPGRADE_VALUES_KEEP_TEXT : 0) |
+                     (opts & 4 ? OYL_UPGRADE_TIMESTAMPS_TEXT : 0);
     oyl_arena *a = oyl_arena_new(4096);
     if (!a) return;
     oyl_str out, again;
     size_t fixed, more, nf, nf2;
     const oyl_fix *fx, *fx2;
-    bool ok = upgrade_once(yaml, len, reader, flags, a, &out, &fixed, &fx, &nf);
+    bool ok = upgrade_once(yaml, len, reader, flags, a, &out, &fixed, &fx, &nf) == OYL_OK;
     if (ok && ur_check(yaml, len, out, reader_dialect(reader), flags, fx, nf, MAX_EVENTS))
         __builtin_trap();   /* to a reader, the output has other values, or reads otherwise */
     /* the reader unknown, a \' made it go-yaml v2, which the output no
      * longer shows (the \' fixed, or in a pair commented out): upgrade the
      * output as go-yaml v2's */
+    oyl_status again_st = OYL_OK;
     if (ok && fixed &&
-        upgrade_once(out.data, out.len, reader == 0 && goyaml2_only(yaml, len) ? 2 : reader, flags, a,
-                     &again, &more, &fx2, &nf2) &&
-        (more || again.len != out.len || memcmp(again.data, out.data, out.len) != 0))
-        __builtin_trap();   /* upgrading the output changed it */
+        ((again_st = upgrade_once(out.data, out.len, reader == 0 && goyaml2_only(yaml, len) ? 2 : reader,
+                                  flags, a, &again, &more, &fx2, &nf2)) != OYL_OK
+             ? again_st != OYL_ERR_MEMORY
+             : more || again.len != out.len || memcmp(again.data, out.data, out.len) != 0))
+        __builtin_trap();   /* upgrading the output failed, or changed it */
     oyl_arena_free(a);
 }
 
