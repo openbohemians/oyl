@@ -1,14 +1,14 @@
 {
-  "total_executions": 17904082916,
-  "runs_counted": 1256,
+  "total_executions": 17931128238,
+  "runs_counted": 1268,
   "first_run": "2026-09-24T14:28:34Z",
   "release": {
     "tag": "v1.4.0",
     "published": "2026-10-31T02:45:45Z"
   },
-  "release_executions": 4873584440,
-  "release_runs": 986,
-  "updated": "2026-11-29T22:43:22Z",
+  "release_executions": 4900629762,
+  "release_runs": 998,
+  "updated": "2026-11-30T02:16:55Z",
   "runs": {
     "37105328217": {
       "executions": 75464518,
@@ -5033,6 +5033,54 @@
     "46307403479": {
       "executions": 9648981,
       "created": "2026-11-29T20:35:52Z"
+    },
+    "46338870532": {
+      "executions": 0,
+      "created": "2026-11-30T02:07:05Z"
+    },
+    "46338867356": {
+      "executions": 0,
+      "created": "2026-11-30T02:07:04Z"
+    },
+    "46337748063": {
+      "executions": 0,
+      "created": "2026-11-30T01:55:42Z"
+    },
+    "46337493732": {
+      "executions": 0,
+      "created": "2026-11-30T01:53:06Z"
+    },
+    "46331562609": {
+      "executions": 4174482,
+      "created": "2026-11-30T00:53:22Z"
+    },
+    "46331149398": {
+      "executions": 3181899,
+      "created": "2026-11-30T00:49:06Z"
+    },
+    "46325524878": {
+      "executions": 4071702,
+      "created": "2026-11-29T23:51:06Z"
+    },
+    "46325147556": {
+      "executions": 7617512,
+      "created": "2026-11-29T23:46:50Z"
+    },
+    "46319759709": {
+      "executions": 4921458,
+      "created": "2026-11-29T22:47:49Z"
+    },
+    "46319322564": {
+      "executions": 0,
+      "created": "2026-11-29T22:42:58Z"
+    },
+    "46313747211": {
+      "executions": 0,
+      "created": "2026-11-29T21:43:37Z"
+    },
+    "46313336769": {
+      "executions": 3078269,
+      "created": "2026-11-29T21:39:11Z"
     }
   }
 }
