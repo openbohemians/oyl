@@ -31,29 +31,20 @@ typedef struct {
 } reader;
 
 /* A scalar as a reader takes it: its tag and value, unless its tag
- * rejects it */
+ * rejects it. An int beyond 64 bits is its value's canonical text
+ * (oyl_schema_big_int), or vague: one too long to compare, never the same
+ * as another reading. */
 typedef struct {
-    bool    ok;
+    bool    ok, vague;
     oyl_key key;
 } reading;
 
-static reading read_as(const reader *r, oyl_str text, oyl_scalar_style style, oyl_str tag) {
-    reading out = { 0 };
-    oyl_value v;
-    if (oyl_schema_value_of(r->schema, text, style, tag, &v) != OYL_OK) return out;
-    oyl_str t = tag.len ? oyl_key_tag(r->schema, tag, text) : oyl_schema_resolve(r->schema, text, style);
-    out.ok = true;
-    oyl_key_make(&out.key, t, text, OYL_OK, &v);
-    if (r->ts_text && oyl_key_tag_eq(t, OYL_TAG_TIMESTAMP)) {
-        out.key.tag = OYL_TAG_STR;
-        out.key.value = (oyl_value){ .kind = OYL_VALUE_STR, .as = { .s = text } };
-    }
-    return out;
-}
+typedef struct upgrade upgrade;
 
 /* Do two readings agree: tag and value, -0.0 apart from 0.0 */
 static bool same(const reading *a, const reading *b) {
     if (!a->ok || !b->ok) return a->ok == b->ok;
+    if (a->vague || b->vague) return false;
     if (oyl_key_cmp(&a->key, &b->key) != 0) return false;
     return a->key.value.kind != OYL_VALUE_FLOAT ||
            signbit(a->key.value.as.f) == signbit(b->key.value.as.f);
@@ -100,7 +91,7 @@ typedef struct {
     const char *msg;
 } heard;
 
-typedef struct {
+struct upgrade {
     oyl_parser *p;
     oyl_arena  *arena;      /* the parser's: the output and fixes */
     const char *in;
@@ -129,6 +120,7 @@ typedef struct {
     size_t     *cover;      /* what rewrites and comment-outs replaced: start, end, sorted */
     size_t      ncover;
     oyl_arena  *tmp;        /* for a merge source's entries, reset for each */
+    oyl_arena  *big;        /* ints beyond 64 bits, canonical (read_as) */
     /* has_key: the keys of each mapping merged, hashed once per document */
     mkey       *mkeys;
     size_t      mkeys_cap, mkeys_len;
@@ -140,7 +132,29 @@ typedef struct {
     bool        limit;      /* past it, or past the tree's: OYL_ERR_LIMIT */
     size_t      limit_at;
     bool        oom;
-} upgrade;
+};
+
+static reading read_as(upgrade *u, const reader *r, oyl_str text, oyl_scalar_style style, oyl_str tag) {
+    reading out = { 0 };
+    oyl_value v;
+    if (oyl_schema_value_of(r->schema, text, style, tag, &v) != OYL_OK) return out;
+    oyl_str t = tag.len ? oyl_key_tag(r->schema, tag, text) : oyl_schema_resolve(r->schema, text, style);
+    out.ok = true;
+    oyl_key_make(&out.key, t, text, OYL_OK, &v);
+    if (r->ts_text && oyl_key_tag_eq(t, OYL_TAG_TIMESTAMP)) {
+        out.key.tag = OYL_TAG_STR;
+        out.key.value = (oyl_value){ .kind = OYL_VALUE_STR, .as = { .s = text } };
+    }
+    if (oyl_key_tag_eq(out.key.tag, OYL_TAG_INT) && out.key.value.kind == OYL_VALUE_STR) {
+        bool oom = false;
+        if (!u->big && !(u->big = oyl_arena_new(4096))) oom = true;
+        oyl_str big = oom ? (oyl_str){ NULL, 0 } : oyl_schema_big_int(r->schema, text, style, tag, u->big, &oom);
+        if (oom) u->oom = true;
+        if (big.data) out.key.value.as.s = big;
+        else out.vague = true;
+    }
+    return out;
+}
 
 static bool grow(void **arr, size_t *cap, size_t need, size_t size) {
     if (need <= *cap) return true;
@@ -421,6 +435,12 @@ static bool looks_octal(oyl_str s) {
     return (c >= '0' && c <= '7') || c == '_' || c == 'o';
 }
 
+/* A sign, then 0x or 0o */
+static bool signed_prefix(oyl_str s) {
+    return s.len > 2 && (s.data[0] == '-' || s.data[0] == '+') && s.data[1] == '0' &&
+           (s.data[2] == 'x' || s.data[2] == 'X' || s.data[2] == 'o' || s.data[2] == 'O');
+}
+
 static bool looks_hex(oyl_str s) {
     size_t i = s.len && (s.data[0] == '-' || s.data[0] == '+') ? 1 : 0;
     return i + 1 < s.len && s.data[i] == '0' && (s.data[i + 1] == 'x' || s.data[i + 1] == 'X');
@@ -440,10 +460,10 @@ static bool reads_as(upgrade *u, const spelling *sp, oyl_str own, const reading 
     oyl_str text = { u->scratch + sp->value_at, sp->value_len };
     oyl_str tag = own.len ? own : sp->tag;
     for (int r = 0; r < u->nsrc; r++) {
-        reading x = read_as(&u->src[r], text, sp->style, tag);
+        reading x = read_as(u, &u->src[r], text, sp->style, tag);
         if (!same(&x, target)) return false;
     }
-    reading x = read_as(&u->core, text, sp->style, tag);
+    reading x = read_as(u, &u->core, text, sp->style, tag);
     return same(&x, target);
 }
 
@@ -479,10 +499,12 @@ static bool spell(upgrade *u, const oyl_tree *t, oyl_str text, oyl_str own, cons
                                        : (unsigned long long)v->as.i;
             if (c == 0 && octal && !neg) snprintf(num, sizeof num, "0o%llo", m);
             else if (c == 1 && octal && !neg && !own.len) { snprintf(num, sizeof num, "0o%llo", m); sp.tag = OYL_TAG_INT; }
-            else if (c == 2 && looks_hex(text)) {
+            else if (c == 2 && looks_hex(text) && !neg) {
+                /* the text without underscores, and without a sign: YAML
+                 * 1.2's Core takes none before 0x */
                 size_t k = 0;
                 for (size_t i = 0; i < text.len && k + 1 < sizeof num; i++)
-                    if (text.data[i] != '_') num[k++] = text.data[i];
+                    if (text.data[i] != '_' && text.data[i] != '+') num[k++] = text.data[i];
                 num[k] = '\0';
             } else if (c == 3) snprintf(num, sizeof num, "%s%llu", neg ? "-" : "", m);
             else any = false;
@@ -502,6 +524,24 @@ static bool spell(upgrade *u, const oyl_tree *t, oyl_str text, oyl_str own, cons
                 if (c > 0) return false;
                 put_quoted(u, v->as.s);
                 sp.style = OYL_SCALAR_DOUBLE_QUOTED;
+            } else if (oyl_key_tag_eq(tag, OYL_TAG_INT) && v->as.s.len > 2) {
+                /* an int beyond 64 bits (canonical): the text without
+                 * underscores or a '+' when it is hex, or in decimal, or in
+                 * hex when not negative (no sign before 0x) */
+                oyl_str b = v->as.s;
+                bool neg = b.data[0] == '-', hex = b.data[1] == 'x';
+                if (c == 0 && looks_hex(text) && !neg) {
+                    for (size_t i = 0; i < text.len; i++)
+                        if (text.data[i] != '_' && text.data[i] != '+') sput(u, text.data + i, 1);
+                } else if (c == 1 && (!neg || !hex)) {
+                    sputs(u, neg ? "-" : "");
+                    sputs(u, hex ? "0x" : "");
+                    sput(u, b.data + 2, b.len - 2);
+                } else if (c > 1) {
+                    return false;
+                } else {
+                    any = false;
+                }
             } else {
                 return false;
             }
@@ -565,6 +605,13 @@ static const char *describe(upgrade *u, const reading *r, char *buf, size_t cap)
         return buf;
     }
     default: {   /* text: an int beyond 64 bits as its digits, a string quoted */
+        oyl_str b = v->as.s;
+        if (oyl_key_tag_eq(r->key.tag, OYL_TAG_INT) && !r->vague && b.len > 2) {
+            int n = b.len - 2 > 40 ? 40 : (int)(b.len - 2);
+            snprintf(buf, cap, "%s%s%.*s%s", b.data[0] == '-' ? "-" : "", b.data[1] == 'x' ? "0x" : "", n,
+                     b.data + 2, b.len - 2 > 40 ? "..." : "");
+            return buf;
+        }
         int n = v->as.s.len > 40 ? 40 : (int)v->as.s.len;
         bool number = oyl_key_tag_eq(r->key.tag, OYL_TAG_INT) || oyl_key_tag_eq(r->key.tag, OYL_TAG_FLOAT);
         snprintf(buf, cap, number ? "%.*s%s" : "\"%.*s%s\"", n, v->as.s.data, v->as.s.len > 40 ? "..." : "");
@@ -592,9 +639,9 @@ static void decide_one(upgrade *u, doc *d, uint32_t i) {
     oyl_scalar_style style = (oyl_scalar_style)n->style;
     bool is_key = (n->flags & OYL_NODE_KEY) != 0;
 
-    reading s[2], c = read_as(&u->core, text, style, own);
+    reading s[2], c = read_as(u, &u->core, text, style, own);
     memset(s, 0, sizeof s);
-    for (int r = 0; r < u->nsrc; r++) s[r] = read_as(&u->src[r], text, style, own);
+    for (int r = 0; r < u->nsrc; r++) s[r] = read_as(u, &u->src[r], text, style, own);
     /* one its tag rejects errs in the source already. The reader unknown,
      * the other may read it still, and otherwise than YAML 1.2: reported */
     for (int r = 0; r < u->nsrc; r++)
@@ -634,7 +681,11 @@ static void decide_one(upgrade *u, doc *d, uint32_t i) {
         }
 
     bool agree = u->nsrc == 1 || same(&s[0], &s[1]);
-    if (agree && same(&s[0], &c)) return;
+    /* a sign before 0x or 0o: an int to every reader here, text to YAML
+     * 1.2.2's Core, so written otherwise (in decimal) */
+    bool sign_prefix = agree && same(&s[0], &c) && signed_prefix(text) &&
+                       oyl_key_tag_eq(c.key.tag, OYL_TAG_INT);
+    if (agree && same(&s[0], &c) && !sign_prefix) return;
 
     size_t base = t->base;
     size_t tok = token_start(u, base + n->start, base + n->end);
@@ -662,6 +713,10 @@ static void decide_one(upgrade *u, doc *d, uint32_t i) {
                           describe(u, &s[0], b1, sizeof b1), describe(u, &s[1], b2, sizeof b2)));
             return;
         }
+    } else if (sign_prefix) {
+        target = &s[0];
+        why = keepf(u, "%s and YAML 1.2: %s, but YAML 1.2.2's Core reads a string, as it takes no sign "
+                       "before 0x or 0o", src_name(u), describe(u, &s[0], b1, sizeof b1));
     } else {
         bool keep_src = is_key ? (u->flags & OYL_UPGRADE_KEYS_KEEP_VALUE) != 0
                                : !(u->flags & OYL_UPGRADE_VALUES_KEEP_TEXT);
@@ -1114,7 +1169,7 @@ static oyl_key as_key(const reader *r, oyl_key k, uint8_t *folded) {
 /* Key k as reader r reads it, numbered */
 static uint32_t number_read(clash_check *c, const reader *r, const oyl_tree *t, uint32_t k,
                             uint8_t *folded) {
-    reading x = read_as(r, oyl_node_text(t, k), (oyl_scalar_style)t->nodes[k].style, explicit_tag(t, k));
+    reading x = read_as(c->u, r, oyl_node_text(t, k), (oyl_scalar_style)t->nodes[k].style, explicit_tag(t, k));
     if (!x.ok) return NO_READING;
     oyl_key key = as_key(r, x.key, folded);
     return number_of(c, &key);
@@ -1492,10 +1547,10 @@ static int break_reads(upgrade *u, const doc *d, uint32_t i, reading *c, reading
     sputs(u, "\n");
     oyl_str with = keep(u, u->scratch, u->slen);
     if (u->oom) return 0;
-    *c = read_as(&u->core, with, style, own);
+    *c = read_as(u, &u->core, with, style, own);
     if (!c->ok) return 0;
     for (int r = 0; r < u->nsrc; r++) {
-        *x = read_as(&u->src[r], with, style, own);
+        *x = read_as(u, &u->src[r], with, style, own);
         if (!same(x, c)) {
             *who = r;
             return -1;
@@ -1665,9 +1720,9 @@ static oyl_status check_one(upgrade *u, oyl_str out, const oyl_dialect *dl, cons
             const node_plan *pl = &d->plan[i];
             if (!d->left && it->nodes[i].kind == OYL_NODE_SCALAR &&
                 (pl->what == N_SAME || pl->what == N_CHANGED)) {
-                reading x = read_as(r, oyl_node_text(ot, j), (oyl_scalar_style)ot->nodes[j].style,
+                reading x = read_as(u, r, oyl_node_text(ot, j), (oyl_scalar_style)ot->nodes[j].style,
                                     explicit_tag(ot, j));
-                reading want = { true, pl->expect };
+                reading want = { .ok = true, .key = pl->expect };
                 if (!same(&x, &want)) {
                     char msg[384], b1[64], b2[64];
                     snprintf(msg, sizeof msg, "after oyl_upgrade %s reads %s here, not %s (a bug in "
@@ -2144,5 +2199,6 @@ oyl_status oyl_upgrade(oyl_parser *p, unsigned flags, oyl_str *out, const oyl_fi
     free(u.mhashed);
     free(u.mk);
     oyl_arena_free(u.tmp);
+    if (u.big) oyl_arena_free(u.big);
     return st;
 }

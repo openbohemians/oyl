@@ -937,7 +937,8 @@ enum {
  *  quoted scalar's or flow collection's line not indented past its block
  *  is indented, and a key go-yaml v2's merge overrides is commented out.
  *  Each is in @p fixes, with what can't be fixed left as it was: a rewrite
- *  never changes how many keys a mapping has to a reader of the source. The
+ *  never changes how many keys a mapping has to a reader of the source.
+ *  An int beyond 64 bits is compared by its value. The
  *  output is then read in every reader and YAML 1.2: if any scalar reads
  *  otherwise than decided, or a mapping has another number of keys,
  *  OYL_ERR_PARSE, never a file that reads otherwise. Merges too costly to

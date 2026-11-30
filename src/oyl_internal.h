@@ -231,6 +231,16 @@ bool oyl_goyaml2_key(oyl_key *k, const oyl_schema *schema, oyl_str tag, oyl_str 
  * bits stays its text. */
 void oyl_pyyaml_key(oyl_key *k);
 
+/* An int beyond 64 bits (a text value under the int tag), `text` as
+ * `schema` reads it (tagged `tag`, or untagged in `style`), by its value:
+ * its sign, then 'd' and its decimal digits or 'x' and its hex digits,
+ * without leading zeros, in `a`. Linear in the text, as no base changes
+ * but between powers of 2 and a base 60 int's past 1024 bytes isn't
+ * made. {NULL, 0} for none (or a custom rule's), and on running out of
+ * memory (*oom). */
+oyl_str oyl_schema_big_int(const oyl_schema *schema, oyl_str text, oyl_scalar_style style, oyl_str tag,
+                           oyl_arena *a, bool *oom);
+
 /* The tag of a scalar tagged !, the non-specific tag: a string, as YAML
  * 1.2 has it, or with PyYAML's schema the tag `text` resolves to as if
  * plain (oyl_schema.c) */

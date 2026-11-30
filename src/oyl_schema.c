@@ -16,6 +16,7 @@
 #include "oyl_internal.h"
 #include <errno.h>
 #include <locale.h>
+#include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -149,11 +150,12 @@ static bool parse_int60(const char *s, size_t len, unsigned flags, oyl_value *ou
     return int_result(v, sign, neg, big, flags, s, len, out);
 }
 
-static bool parse_int(const char *s, size_t len, unsigned flags, oyl_value *out) {
+/* An int's sign and base, as `flags` allow (not base 60): the cursor at
+ * its first digit, or false */
+static bool int_start(const char *s, size_t len, unsigned flags, cursor *cp, bool *signp, bool *negp,
+                      int *basep) {
     bool digit_underscores = (flags & OYL_INT_DIGIT_UNDERSCORE) != 0;
     bool underscores = (flags & OYL_INT_UNDERSCORE) != 0 || digit_underscores;
-    if (len == 0 || (underscores && s[0] == '_')) return false;
-    if ((flags & OYL_INT_BASE60) && memchr(s, ':', len)) return parse_int60(s, len, flags, out);
     /* YAML 1.1: no underscore right after the sign */
     if (digit_underscores && len > 1 && (s[0] == '+' || s[0] == '-') && s[1] == '_') return false;
     cursor c = { s, len, 0, underscores };
@@ -198,6 +200,21 @@ static bool parse_int(const char *s, size_t len, unsigned flags, oyl_value *out)
             base = 8;   /* 017; a lone 0 stays decimal */
         }
     }
+    *cp = c;
+    *signp = sign;
+    *negp = neg;
+    *basep = base;
+    return true;
+}
+
+static bool parse_int(const char *s, size_t len, unsigned flags, oyl_value *out) {
+    bool underscores = (flags & (OYL_INT_UNDERSCORE | OYL_INT_DIGIT_UNDERSCORE)) != 0;
+    if (len == 0 || (underscores && s[0] == '_')) return false;
+    if ((flags & OYL_INT_BASE60) && memchr(s, ':', len)) return parse_int60(s, len, flags, out);
+    cursor c;
+    bool sign, neg;
+    int base, ch;
+    if (!int_start(s, len, flags, &c, &sign, &neg, &base)) return false;
 
     /* resolving needs only the syntax, unless the range decides */
     if (!out && !(flags & OYL_INT_RANGE)) {
@@ -745,18 +762,25 @@ static int py_peek(const char *s, size_t end, size_t *i) {
     return *i < end ? ascii_lower((unsigned char)s[*i]) : -1;
 }
 
-/* Python's int(text[i, end), base), into a signed magnitude; *big if it's
- * past 64 bits. A prefix matching the base (0b, 0o, 0x) is allowed. */
-static bool py_int(const char *s, size_t i, size_t end, int base, uint64_t *mag, bool *neg, bool *big) {
-    py_trim(s, &i, &end);
-    int c = py_peek(s, end, &i);
+/* Python's int(text[*i, *end), base) up to its digits: the blanks around,
+ * the sign and a prefix matching the base (0b, 0o, 0x) left out */
+static void py_digits(const char *s, size_t *i, size_t *end, int base, bool *neg) {
+    py_trim(s, i, end);
+    int c = py_peek(s, *end, i);
     *neg = false;
-    if (c == '+' || c == '-') { *neg = c == '-'; i++; c = py_peek(s, end, &i); }
+    if (c == '+' || c == '-') { *neg = c == '-'; (*i)++; c = py_peek(s, *end, i); }
     if (c == '0' && base != 10) {
-        size_t j = i + 1;
-        int x = py_peek(s, end, &j);
-        if ((base == 2 && x == 'b') || (base == 8 && x == 'o') || (base == 16 && x == 'x')) i = j + 1;
+        size_t j = *i + 1;
+        int x = py_peek(s, *end, &j);
+        if ((base == 2 && x == 'b') || (base == 8 && x == 'o') || (base == 16 && x == 'x')) *i = j + 1;
     }
+}
+
+/* Python's int(text[i, end), base), into a signed magnitude; *big if it's
+ * past 64 bits */
+static bool py_int(const char *s, size_t i, size_t end, int base, uint64_t *mag, bool *neg, bool *big) {
+    py_digits(s, &i, &end, base, neg);
+    int c;
     *mag = 0;
     *big = false;
     bool any = false;
@@ -871,6 +895,183 @@ static bool py_construct_int(const char *s, size_t len, oyl_value *out) {
     if (mag == 0) neg = false;
     int_value(mag, neg, big, s, len, out);
     return true;
+}
+
+/* ── Ints beyond 64 bits, by their value ────────────────── */
+
+/* A base 60 int is converted to decimal up to this many bytes */
+#define BIG60_MAX 1024
+
+/* The canonical form of an int beyond 64 bits: its sign, then 'd' and
+ * decimal digits or 'x' and hex digits, without leading zeros. Here from
+ * the digits s[i, end) of base 2, 8, 10 or 16, as read already, skipping
+ * underscores: linear, as no base changes but between powers of 2 */
+static oyl_str big_canon(const char *s, size_t i, size_t end, int base, bool neg, oyl_arena *a, bool *oom) {
+    size_t n = 0;
+    for (size_t k = i; k < end; k++) n += s[k] != '_';
+    char *out = oyl_arena_alloc(a, n + 3, 1);
+    if (!out) {
+        *oom = true;
+        return (oyl_str){ NULL, 0 };
+    }
+    out[0] = neg ? '-' : '+';
+    out[1] = base == 10 ? 'd' : 'x';
+    size_t len = 2;
+    if (base == 10 || base == 16) {
+        for (size_t k = i; k < end; k++)
+            if (s[k] != '_' && (len > 2 || s[k] != '0')) out[len++] = (char)ascii_lower((unsigned char)s[k]);
+    } else {
+        /* from the right, a hex digit for each 4 bits, written backwards */
+        int bits = base == 2 ? 1 : 3, have = 0;
+        size_t at = 2 + (n * (size_t)bits + 3) / 4;
+        unsigned acc = 0;
+        for (size_t k = end; k > i; k--) {
+            if (s[k - 1] == '_') continue;
+            acc |= (unsigned)(s[k - 1] - '0') << have;
+            for (have += bits; have >= 4; have -= 4, acc >>= 4) out[--at] = "0123456789abcdef"[acc & 15];
+        }
+        if (have) out[--at] = "0123456789abcdef"[acc & 15];
+        size_t from = 2, to = 2 + (n * (size_t)bits + 3) / 4;
+        while (from < to && out[from] == '0') from++;
+        memmove(out + 2, out + from, to - from);
+        len = 2 + (to - from);
+    }
+    if (len == 2) out[len++] = '0';
+    return (oyl_str){ out, len };
+}
+
+/* A base 60 int's value, in limbs of 9 decimal digits, the lowest first */
+typedef struct {
+    uint32_t l[BIG60_MAX / 9 + 4];
+    size_t   n;
+} big60;
+
+/* b = b * m + d, m at most 60: false when it doesn't fit */
+static bool big60_mul_add(big60 *b, uint32_t m, uint32_t d) {
+    uint64_t carry = d;
+    for (size_t k = 0; k < b->n; k++) {
+        uint64_t x = (uint64_t)b->l[k] * m + carry;
+        b->l[k] = (uint32_t)(x % 1000000000u);
+        carry = x / 1000000000u;
+    }
+    for (; carry; carry /= 1000000000u) {
+        if (b->n == sizeof b->l / sizeof b->l[0]) return false;
+        b->l[b->n++] = (uint32_t)(carry % 1000000000u);
+    }
+    return true;
+}
+
+static oyl_str big60_text(const big60 *b, bool neg, oyl_arena *a, bool *oom) {
+    char *out = oyl_arena_alloc(a, b->n * 9 + 4, 1);
+    if (!out) {
+        *oom = true;
+        return (oyl_str){ NULL, 0 };
+    }
+    out[0] = neg ? '-' : '+';
+    out[1] = 'd';
+    size_t len = 2;
+    if (!b->n) out[len++] = '0';
+    for (size_t k = b->n; k > 0; k--)
+        len += (size_t)snprintf(out + len, 10, k == b->n ? "%u" : "%09u", (unsigned)b->l[k - 1]);
+    return (oyl_str){ out, len };
+}
+
+/* A decimal part s[i, end) (underscores skipped) into b: b * 10 + each digit */
+static bool big60_digits(big60 *b, const char *s, size_t i, size_t end) {
+    for (; i < end; i++)
+        if (s[i] != '_' && !big60_mul_add(b, 10, (uint32_t)(s[i] - '0'))) return false;
+    return true;
+}
+
+/* An int that parse_int read as beyond 64 bits, canonical; none for a base
+ * 60 one past BIG60_MAX */
+static oyl_str rule_big(const char *s, size_t len, unsigned flags, oyl_arena *a, bool *oom) {
+    oyl_str none = { NULL, 0 };
+    if ((flags & OYL_INT_BASE60) && memchr(s, ':', len)) {
+        if (len > BIG60_MAX) return none;
+        bool neg = s[0] == '-';
+        size_t i = s[0] == '+' || s[0] == '-', end = i;
+        while (end < len && s[end] != ':') end++;
+        big60 b = { .n = 0 };
+        if (!big60_digits(&b, s, i, end)) return none;
+        for (i = end; i < len; i = end) {   /* at a ':' */
+            uint32_t d = 0;
+            for (end = i + 1; end < len && s[end] != ':'; end++) d = d * 10 + (uint32_t)(s[end] - '0');
+            if (!big60_mul_add(&b, 60, d)) return none;
+        }
+        return big60_text(&b, neg, a, oom);
+    }
+    cursor c;
+    bool sign, neg;
+    int base;
+    if (!int_start(s, len, flags, &c, &sign, &neg, &base)) return none;
+    return big_canon(s, c.i, len, base, neg, a, oom);
+}
+
+/* One that PyYAML's !!int constructor read so (py_construct_int); none for
+ * a base 60 one past BIG60_MAX, or with a sign or an int beyond 32 bits
+ * past its first part */
+static oyl_str py_big(const char *s, size_t len, oyl_arena *a, bool *oom) {
+    oyl_str none = { NULL, 0 };
+    size_t i = 0;
+    bool neg = py_sign(s, len, &i) < 0, n;
+    size_t j = i;
+    int c = py_peek(s, len, &j);
+    size_t k = j + 1;
+    int x = py_peek(s, len, &k);
+    int base = c == '0' && x == 'b' && s[k] == 'b' ? 2
+             : c == '0' && x == 'x' && s[k] == 'x' ? 16
+             : c == '0' ? 8
+             : 10;
+    if (base == 10 && memchr(s + i, ':', len - i)) {
+        if (len > BIG60_MAX) return none;
+        big60 b = { .n = 0 };
+        for (size_t start = i, p = i; p <= len; p++) {
+            if (p < len && s[p] != ':') continue;
+            size_t from = start, to = p;
+            py_digits(s, &from, &to, 10, &n);
+            if (n) return none;
+            if (start == i) {
+                if (!big60_digits(&b, s, from, to)) return none;
+            } else {
+                uint64_t m = 0;
+                for (size_t q = from; q < to; q++)
+                    if (s[q] != '_' && (m = m * 10 + (uint64_t)(s[q] - '0')) > UINT32_MAX) return none;
+                if (!big60_mul_add(&b, 60, (uint32_t)m)) return none;
+            }
+            start = p + 1;
+        }
+        return big60_text(&b, neg, a, oom);
+    }
+    size_t end = len;
+    i = base == 2 || base == 16 ? k + 1 : i;
+    py_digits(s, &i, &end, base, &n);
+    return big_canon(s, i, end, base, neg != n, a, oom);
+}
+
+oyl_str oyl_schema_big_int(const oyl_schema *schema, oyl_str text, oyl_scalar_style style, oyl_str tag,
+                           oyl_arena *a, bool *oom) {
+    oyl_str none = { NULL, 0 };
+    if (tag.len == 1 && tag.data[0] == '!' && schema->tagged == OYL_TAGGED_PYYAML) {
+        tag = OYL_STR_NULL;
+        style = OYL_SCALAR_PLAIN;
+    }
+    const oyl_schema_rule *r = NULL;
+    if (!tag.len) {
+        if (style != OYL_SCALAR_PLAIN) return none;
+        int i = match(schema, text, NULL);
+        if (i >= 0) r = &schema->rules[i];
+    } else if (schema->tagged == OYL_TAGGED_PYYAML && str_eq(tag, OYL_TAG_INT)) {
+        return py_big(text.data, text.len, a, oom);
+    } else {
+        for (int i = 0; i < schema->rule_count && !r; i++) {
+            oyl_value v;
+            if (str_eq(schema->rules[i].tag, tag) && rule_parse(&schema->rules[i], text, &v) > 0)
+                r = &schema->rules[i];
+        }
+    }
+    if (!r || r->kind != RULE_INT) return none;
+    return rule_big(text.data, text.len, r->flags, a, oom);
 }
 
 static bool py_construct_float(const char *s, size_t len, oyl_value *out) {

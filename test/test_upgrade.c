@@ -163,6 +163,24 @@ static void test_scalars(void) {
         { PYYAML,  0, "[!!bool \"Off\":, !!bool \"On\": x]\n", "[!!bool false:, !!bool true: x]\n" },
         { GOYAML2, 0, "{!!bool 'y' : x, !!bool 'n' :}\n", "{!!bool true : x, !!bool false :}\n" },
         { GOYAML2, 0, "{!!bool 'y' #c\n}\n",           "{!!bool true #c\n}\n" },
+        /* ints beyond 64 bits, by their value (found in review: by their
+         * text, PyYAML's octal 2^64 was left, read in decimal by YAML 1.2) */
+        { PYYAML,  0, "mode: 02000000000000000000000\n", "mode: 0x10000000000000000\n" },
+        { PYYAML,  0, "k: 0x1_0000_0000_0000_0000\n",  "k: 0x10000000000000000\n" },
+        { PYYAML,  0, "k: 0b1_0000000000000000000000000000000000000000000000000000000000000000\n",
+                      "k: 0x10000000000000000\n" },
+        { PYYAML,  0, "k: 190:20:30:10:10:10:10:10:10:10:10:10:10:10:10\n",
+                      "k: 1491596929043438644067796610\n" },
+        { PYYAML,  0, "k: 0x1FFFFFFFFFFFFFFFFFFFF\n",   "k: 0x1FFFFFFFFFFFFFFFFFFFF\n" },
+        { PYYAML,  0, "k: !!int 0o2000000000000000000000\n", "k: !!int 0o2000000000000000000000\n" },
+        { PYYAML,  0, "k: 2000000000000000000000\n",    "k: 2000000000000000000000\n" },
+        { PYYAML,  0, "k: 01_17777777777777777777777\n", "k: 0x27ffffffffffffffff\n" },
+        /* a sign before 0x or 0o, which YAML 1.2.2's Core reads as text
+         * (found in review) */
+        { PYYAML,  0, "a: -0x1F\nb: +0x1F\nc: -0o17\nd: 0x1F\n", "a: -31\nb: 0x1F\nc: \"-0o17\"\nd: 0x1F\n" },
+        { GOYAML2, 0, "a: -0x1F\nb: +0x1F\nc: -0o17\nd: +0o17\n", "a: -31\nb: 0x1F\nc: -15\nd: 0o17\n" },
+        { UNKNOWN, 0, "a: -0x1F\nb: +0x1F\n",          "a: -31\nb: 0x1F\n" },
+        { PYYAML,  0, "a: !!int -0x1F\n",              "a: !!int -31\n" },
     };
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         result r = upgrade(cases[i].in, cases[i].reader, cases[i].flags);
@@ -178,6 +196,16 @@ static void test_scalars(void) {
 
 static void test_reported(void) {
     printf("test_reported:\n");
+    /* an int beyond 64 bits read otherwise, with no spelling: reported */
+    result b = upgrade("k: -02000000000000000000000\n", PYYAML, 0);
+    ASSERT(b.status == OYL_OK && b.nfixes == 1 && !b.fixed &&
+           strstr(b.texts[0][2], "PyYAML: -0x10000000000000000; YAML 1.2: -2000000000000000000000"),
+           "a negative octal int beyond 64 bits: reported, by its value");
+    b = upgrade("k: !!int 02000000000000000000000\n", UNKNOWN, 0);
+    ASSERT(b.status == OYL_OK && b.nfixes == 1 && !b.fixed, "... tagged, the reader unknown");
+    b = upgrade("k: -0x1FFFFFFFFFFFFFFFFFFFF\n", PYYAML, 0);
+    ASSERT(b.status == OYL_OK && b.nfixes == 1 && !b.fixed && strstr(b.texts[0][2], "no sign before 0x"),
+           "a negative hex int beyond 64 bits: reported");
     /* readers that disagree */
     result r = upgrade("a: y\nb: 1:30\nc: 1e3\nd: 0o17\ne: 2001-12-14\n", UNKNOWN, 0);
     ASSERT(r.status == OYL_OK && strcmp(r.out, "a: y\nb: 1:30\nc: 1e3\nd: 0o17\ne: 2001-12-14\n") == 0 &&

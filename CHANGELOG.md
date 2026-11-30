@@ -50,6 +50,19 @@
 
 ### Fixed
 
+- **`oyl_upgrade` compares ints beyond 64 bits by their value.** They are
+  text to Oyl, and the upgrade compared that text, so to it every reader
+  read `02000000000000000000000` alike, though it is 2^64 in octal to
+  PyYAML and 2000000000000000000000 in decimal to YAML 1.2: the file came
+  back unchanged, with nothing reported. Each reader's reading is now its
+  value, worked out in time linear in the text (a base 60 one up to 1,024
+  bytes), and the file becomes `0x10000000000000000`. One with no spelling
+  every reader reads alike, a negative octal one, is reported. Found in
+  review.
+- **`oyl_upgrade` writes no sign before `0x` or `0o`.** Oyl's Core reads
+  `-0x1F` as -31, as PyYAML and go-yaml v2 do, but YAML 1.2.2's Core reads
+  a string there, so the file was left as it was. Such an int is written
+  in decimal now (`-31`), or without its `+` (`0x1F`). Found in review.
 - **`oyl_upgrade` no longer skips its checks when merges are costly.** Past
   the tree's bound on working out merges, a key lookup answered "not found"
   and the key counts were skipped, by the upgrade and by its own check of
