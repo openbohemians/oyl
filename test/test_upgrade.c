@@ -181,6 +181,11 @@ static void test_scalars(void) {
         { GOYAML2, 0, "a: -0x1F\nb: +0x1F\nc: -0o17\nd: +0o17\n", "a: -31\nb: 0x1F\nc: -15\nd: 0o17\n" },
         { UNKNOWN, 0, "a: -0x1F\nb: +0x1F\n",          "a: -31\nb: 0x1F\n" },
         { PYYAML,  0, "a: !!int -0x1F\n",              "a: !!int -31\n" },
+        /* ... and before a zero, which is not negative: the sign dropped,
+         * not kept (ClusterFuzzLite) */
+        { PYYAML,  OYL_UPGRADE_KEYS_KEEP_VALUE | OYL_UPGRADE_VALUES_KEEP_TEXT, "-0x0\n", "0x0\n" },
+        { UNKNOWN, OYL_UPGRADE_KEYS_KEEP_VALUE, "-0x_0:\n",  "0x0:\n" },
+        { GOYAML2, 0, "a: -0x00\nb: -0X0\n",            "a: 0x00\nb: 0\n" },
     };
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         result r = upgrade(cases[i].in, cases[i].reader, cases[i].flags);

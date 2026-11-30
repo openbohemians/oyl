@@ -501,10 +501,13 @@ static bool spell(upgrade *u, const oyl_tree *t, oyl_str text, oyl_str own, cons
             else if (c == 1 && octal && !neg && !own.len) { snprintf(num, sizeof num, "0o%llo", m); sp.tag = OYL_TAG_INT; }
             else if (c == 2 && looks_hex(text) && !neg) {
                 /* the text without underscores, and without a sign: YAML
-                 * 1.2's Core takes none before 0x */
+                 * 1.2's Core takes none before 0x. Not negative, it has a
+                 * '-' only before a zero (-0x0), which is 0 without it
+                 * (ClusterFuzzLite) */
                 size_t k = 0;
                 for (size_t i = 0; i < text.len && k + 1 < sizeof num; i++)
-                    if (text.data[i] != '_' && text.data[i] != '+') num[k++] = text.data[i];
+                    if (text.data[i] != '_' && text.data[i] != '+' && text.data[i] != '-')
+                        num[k++] = text.data[i];
                 num[k] = '\0';
             } else if (c == 3) snprintf(num, sizeof num, "%s%llu", neg ? "-" : "", m);
             else any = false;
