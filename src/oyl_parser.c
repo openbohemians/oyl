@@ -2162,7 +2162,8 @@ static oyl_status parse_document(oyl_parser *p) {
     }
 
     if (tok_type(p) == OYL_TOK_DOC_START) {
-        /* explicit doc start */
+        /* explicit doc start: the open document ends here, on its own, so
+         * that the eager parser delivers it though the next one fails */
         if (p->doc_open) {
             unroll_all(p, p->current.start);
             oyl_event evt = evt_simple(OYL_EVT_DOC_END);
@@ -2171,6 +2172,7 @@ static oyl_status parse_document(oyl_parser *p) {
             evt.end = p->current.start;
             enqueue(p, &evt);
             p->doc_open = false;
+            return OYL_OK;
         }
         oyl_mark doc_start = p->current.start;
         oyl_mark doc_end = p->current.end;
@@ -2290,12 +2292,14 @@ static oyl_status parse_stream(oyl_parser *p) {
      * progress (it would emit empty nodes forever) */
     size_t prev_off = p->current.start.offset;
     oyl_token_type prev_type = tok_type(p);
+    bool was_open = p->doc_open;
 
     st = parse_document(p);
     if (st != OYL_OK) return st;
 
+    /* (a --- ending the open document is read again, for the next) */
     if (p->have_token && p->current.start.offset == prev_off &&
-        tok_type(p) == prev_type)
+        tok_type(p) == prev_type && !(was_open && !p->doc_open))
         PARSE_ERROR(p, "unexpected token");
     return p->oom ? OOM_STATUS(p) : OYL_OK;
 }

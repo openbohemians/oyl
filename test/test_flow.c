@@ -636,24 +636,39 @@ static void test_event_limit_documents(void) {
 
 /* Documents before an error are delivered by the eager parser too, also
  * after a fallback to it (the flow collection as a key): it parses a
- * document at a time. */
+ * document at a time. A document the next one's --- ends is delivered
+ * with its end, though the next one fails, as the incremental parser
+ * delivers it: by a syntax error, or by malformed UTF-8. */
 static void test_documents_before_error(void) {
     printf("test_documents_before_error:\n");
-    const char *yaml = "[a]: x\n--- b\n--- [c\n";
-    for (int eager = 0; eager <= 1; eager++) {
-        oyl_arena  *a = oyl_arena_new(4096);
-        oyl_parser *p = oyl_parser_new(yaml, strlen(yaml), a);
-        if (eager) oyl_parser_set_merge(p, true);
-        const oyl_event *evt;
-        oyl_status st;
-        int scalars = 0;
-        while ((st = oyl_parse_next(p, &evt)) == OYL_OK && evt->type != OYL_EVT_NONE &&
-               evt->type != OYL_EVT_STREAM_END)
-            if (evt->type == OYL_EVT_SCALAR) scalars++;
-        ASSERT(st == OYL_ERR_PARSE && scalars == 3,
-               "the documents before an error are delivered");
-        oyl_parser_free(p);
-        oyl_arena_free(a);
+    /* the eager parser delivers no part of the document that fails, the
+     * incremental one what is before the error */
+    const struct { const char *yaml; oyl_status st; int scalars, docs; } cases[] = {
+        { "[a]: x\n--- b\n--- [c\n", OYL_ERR_PARSE, 3, 2 },
+        { "a: 1\n---\nb: [c, \x80]\n", OYL_ERR_SCAN, 2, 1 },
+        { "a: 1\n--- b\n---\nc: \xff\n", OYL_ERR_SCAN, 3, 2 },
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        for (int mode = 0; mode <= 2; mode++) {
+            const char *yaml = cases[i].yaml;
+            oyl_arena  *a = oyl_arena_new(4096);
+            oyl_parser *p = oyl_parser_new(yaml, strlen(yaml), a);
+            if (mode == 1) oyl_parser_set_merge(p, true);
+            if (mode == 2) oyl_parser_set_schema(p, oyl_schema_core());
+            const oyl_event *evt;
+            oyl_status st;
+            int scalars = 0, docs = 0;
+            while ((st = oyl_parse_next(p, &evt)) == OYL_OK && evt->type != OYL_EVT_NONE &&
+                   evt->type != OYL_EVT_STREAM_END) {
+                if (evt->type == OYL_EVT_SCALAR) scalars++;
+                if (evt->type == OYL_EVT_DOC_END) docs++;
+            }
+            ASSERT(st == cases[i].st && docs == cases[i].docs &&
+                   (mode == 0 || scalars == cases[i].scalars),
+                   "the documents before an error are delivered, with their ends");
+            oyl_parser_free(p);
+            oyl_arena_free(a);
+        }
     }
 }
 

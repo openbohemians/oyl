@@ -35,6 +35,14 @@
 
 ### Fixed
 
+- **The eager parser delivers a document that a `---` ends, though the next
+  one fails.** With a schema, merges or alias resolution, documents are
+  parsed one at a time, and a document ended by the next one's `---` was
+  ended in the same step that read the next one. So in `a: 1`, `---`,
+  `b: [c, \x80]` the error came before the first document's end: it stopped
+  at the end of its mapping, and a tree of it was lost. The header promises
+  that what is before an error is delivered. The incremental parser always
+  delivered it.
 - **`oyl_upgrade` could lose a key without a word.** A rewrite that would
   make two keys equal was left alone only if both were written in one
   mapping. So `on: a` with `<<: {"on": b}`, read as PyYAML's, became
