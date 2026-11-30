@@ -528,7 +528,9 @@ follows aliases and applies merges in the dialect's order, and
 merges are worked out once as the tree is built, so reading a mapping
 costs only its pairs, however the merges nest. Keys are
 equal as YAML compares them, by tag and value: `0x50` and `80` are one
-key, `80` and `"80"` two. `oyl_node_get` takes a key's text (`"80"`
+key, `80` and `"80"` two (with go-yaml v2's types, as go-yaml v2 hands
+them to a program, and with PyYAML's, as Python compares them: `1` and
+`true` one). `oyl_node_get` takes a key's text (`"80"`
 finds the string, else `80`), `oyl_node_get_value` its value. A finished
 tree is read-only, so threads can share it. The input, and a schema or
 dialect given to the parser, must outlive the tree; the parser need not.

@@ -450,6 +450,26 @@ static void test_merges(void) {
     ASSERT(r.status == OYL_OK && strcmp(r.out, "-.0: a\n\"-.0\": b\n") == 0 && !r.fixed, "... text to PyYAML");
     r = upgrade("?\nn:\n<<:\n no:\n", GOYAML2, 0);
     ASSERT(r.status == OYL_OK && strcmp(r.out, "?\nn:\n<<:\n no:\n") == 0 && !r.fixed, "... one written, one merged");
+    /* PyYAML compares keys as Python does: true, 1 and 1.0 are one, 0.0 and
+     * false, and a timestamp is its instant (each checked with real PyYAML) */
+    r = upgrade("on: a\n1: b\n", PYYAML, 0);
+    ASSERT(r.status == OYL_OK && strcmp(r.out, "on: a\n1: b\n") == 0 && r.nfixes == 1 && !r.fixed &&
+           strstr(r.texts[0][2], "PyYAML reads it and another key as one"), "on and 1, one key to PyYAML: left");
+    r = upgrade("on: a\n1: b\n", UNKNOWN, 0);
+    ASSERT(r.status == OYL_OK && strcmp(r.out, "on: a\n1: b\n") == 0 && !r.fixed, "... the reader unknown");
+    r = upgrade("0.0: a\nfalse: b\n", PYYAML, 0);
+    ASSERT(r.status == OYL_OK && strcmp(r.out, "0.0: a\nfalse: b\n") == 0 && r.nfixes == 1 && !r.fixed &&
+           strstr(r.texts[0][2], "as Python compares keys"), "0.0 and false, nothing rewritten: reported");
+    r = upgrade("2001-01-01T00:00:00Z: a\n2000-12-31 19:00:00 -5: b\n", PYYAML, 0);
+    ASSERT(r.status == OYL_OK && strcmp(r.out, "2001-01-01T00:00:00Z: a\n2000-12-31 19:00:00 -5: b\n") == 0 &&
+           !r.fixed, "one instant, one key to PyYAML: left");
+    r = upgrade("2001-01-01T00:00:00Z: a\n2000-12-31 19:00:00 -5: b\n", PYYAML, OYL_UPGRADE_TIMESTAMPS_TEXT);
+    ASSERT(r.status == OYL_OK && r.nfixes == 0, "... two keys, as their texts: alike");
+    r = upgrade("1.0: a\n<<: {1: b}\n", PYYAML, 0);
+    ASSERT(r.status == OYL_OK && strcmp(r.out, "1.0: a\n<<: {1: b}\n") == 0 && r.nfixes == 1 && !r.fixed,
+           "1 merged under 1.0: reported");
+    r = upgrade("2001-01-01: a\n2001-01-01 00:00:00: b\n", PYYAML, 0);
+    ASSERT(r.status == OYL_OK && r.fixed == 2, "a date and a datetime: two keys, rewritten");
     /* a value can be rewritten where its key isn't */
     r = upgrade("1: yes\n0b1: no\n", PYYAML, 0);
     ASSERT(r.status == OYL_OK && strcmp(r.out, "1: true\n0b1: false\n") == 0, "... its values rewritten");

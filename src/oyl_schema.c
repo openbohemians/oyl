@@ -904,10 +904,23 @@ static bool py_construct_float(const char *s, size_t len, oyl_value *out) {
     return true;
 }
 
+/* Days from 0001-01-01 to a date, as Python's date.toordinal() less one */
+static int64_t days_from_civil(int year, int month, int day) {
+    static const int before[] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
+    int64_t y = year - 1;
+    int64_t days = y * 365 + y / 4 - y / 100 + y / 400 + before[month - 1] + day - 1;
+    bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    return days + (month > 2 && leap);
+}
+
 /* PyYAML's timestamp_regexp, then the date's and time's ranges as
  * Python's datetime checks them: the value is the text, as for an
- * untagged timestamp */
-static bool py_construct_timestamp(const char *s, size_t len) {
+ * untagged timestamp. With `key`, the timestamp as Python compares it:
+ * a date, a naive datetime and an aware one are never equal, and an aware
+ * one is its instant: microseconds from 0001-01-01 (in UTC if aware; the
+ * fraction cut to six digits, as PyYAML cuts it) times 4, plus 0, 1 or 2
+ * for which. */
+static bool py_timestamp(const char *s, size_t len, int64_t *key) {
     if (len && s[len - 1] == '\n') len--;   /* Python's $ allows a final line feed */
     size_t i = 0, m, d;
     int year = 0, month = 0, day = 0;
@@ -921,7 +934,11 @@ static bool py_construct_timestamp(const char *s, size_t len) {
     if (!digits_at(s, len, &i, 1, 2)) return false;
     for (size_t k = d; k < i; k++) day = day * 10 + (s[k] - '0');
     if (year < 1 || month < 1 || month > 12 || day < 1 || day > days_in(month, year)) return false;
-    if (i == len) return true;
+    int64_t days = days_from_civil(year, month, day);
+    if (i == len) {
+        if (key) *key = days * 86400 * 1000000 * 4;
+        return true;
+    }
     if (s[i] == 'T' || s[i] == 't') i++;
     else if (s[i] == ' ' || s[i] == '\t') while (i < len && (s[i] == ' ' || s[i] == '\t')) i++;
     else return false;
@@ -934,11 +951,25 @@ static bool py_construct_timestamp(const char *s, size_t len) {
     if (!digits_at(s, len, &i, 2, 2)) return false;
     second = (s[i - 2] - '0') * 10 + (s[i - 1] - '0');
     if (hour > 23 || minute > 59 || second > 59) return false;
-    if (i < len && s[i] == '.') { i++; digits_at(s, len, &i, 0, SIZE_MAX); }
-    if (i == len) return true;
+    int64_t micro = 0;
+    if (i < len && s[i] == '.') {
+        size_t f = ++i;
+        digits_at(s, len, &i, 0, SIZE_MAX);
+        for (size_t k = 0; k < 6; k++) micro = micro * 10 + (f + k < i ? s[f + k] - '0' : 0);
+    }
+    int64_t local = ((days * 24 + hour) * 60 + minute) * 60 + second;
+    local = local * 1000000 + micro;
+    if (i == len) {
+        if (key) *key = local * 4 + 1;
+        return true;
+    }
     while (i < len && (s[i] == ' ' || s[i] == '\t')) i++;
-    if (i < len && s[i] == 'Z') return i + 1 == len;
+    if (i < len && s[i] == 'Z') {
+        if (key) *key = local * 4 + 2;
+        return i + 1 == len;
+    }
     if (i >= len || (s[i] != '+' && s[i] != '-')) return false;
+    int sign = s[i] == '-' ? -1 : 1;
     size_t zh = ++i;
     if (!digits_at(s, len, &i, 1, 2)) return false;
     int offset = 0;
@@ -949,7 +980,34 @@ static bool py_construct_timestamp(const char *s, size_t len) {
         if (!digits_at(s, len, &i, 2, 2)) return false;
         offset += (s[i - 2] - '0') * 10 + (s[i - 1] - '0');
     }
-    return i == len && offset < 24 * 60;   /* a zone is less than a day */
+    if (i != len || offset >= 24 * 60) return false;   /* a zone is less than a day */
+    if (key) *key = (local - (int64_t)sign * offset * 60 * 1000000) * 4 + 2;
+    return true;
+}
+
+static bool py_construct_timestamp(const char *s, size_t len) { return py_timestamp(s, len, NULL); }
+
+void oyl_pyyaml_key(oyl_key *k) {
+    oyl_value *v = &k->value;
+    if (oyl_key_tag_eq(k->tag, OYL_TAG_BOOL) || oyl_key_tag_eq(k->tag, OYL_TAG_INT) ||
+        oyl_key_tag_eq(k->tag, OYL_TAG_FLOAT)) {
+        if (v->kind == OYL_VALUE_STR) return;   /* an int beyond 64 bits: by its text */
+        if (v->kind == OYL_VALUE_BOOL) {
+            *v = (oyl_value){ .kind = OYL_VALUE_INT, .as = { .i = v->as.b } };
+        } else if (v->kind == OYL_VALUE_FLOAT && isfinite(v->as.f) && v->as.f == floor(v->as.f)) {
+            double f = v->as.f;   /* -0.0 too: 0 */
+            if (f >= -9223372036854775808.0 && f < 9223372036854775808.0)
+                *v = (oyl_value){ .kind = OYL_VALUE_INT, .as = { .i = (int64_t)f } };
+            else if (f > 0 && f < 18446744073709551616.0)
+                *v = (oyl_value){ .kind = OYL_VALUE_UINT, .as = { .u = (uint64_t)f } };
+        }
+        k->tag = OYL_TAG_INT;
+        return;
+    }
+    int64_t x;
+    if (oyl_key_tag_eq(k->tag, OYL_TAG_TIMESTAMP) && v->kind == OYL_VALUE_STR &&
+        py_timestamp(v->as.s.data, v->as.s.len, &x))
+        *v = (oyl_value){ .kind = OYL_VALUE_INT, .as = { .i = x } };
 }
 
 /* An explicitly tagged scalar as PyYAML constructs it: 1 with its value, 0

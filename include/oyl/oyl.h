@@ -497,7 +497,8 @@ OYL_API void        oyl_parser_set_schema(oyl_parser *p, const oyl_schema *schem
  *  those, also through an alias; anything else is a OYL_ERR_PARSE. Keys
  *  written in the mapping win, then the merges as YAML's merge orders
  *  them (OYL_MERGE_YAML), keys compared by tag and value in the
- *  document's schema (0x1 is 1, "1" isn't). A << whose value contains
+ *  document's schema (0x1 is 1, "1" isn't), or as its trees compare them
+ *  (oyl_node_entries()). A << whose value contains
  *  the mapping is an ordinary key. */
 OYL_API void        oyl_parser_set_merge(oyl_parser *p, bool enable);
 
@@ -596,12 +597,14 @@ OYL_API void              oyl_dialect_version(const oyl_dialect *d, int *major, 
 /** YAML 1.2: the Core schema, YAML 1.2's syntax, YAML's merge. */
 OYL_API const oyl_dialect *oyl_dialect_yaml12(void);
 /** YAML 1.1 with PyYAML's types (oyl_schema_yaml11) and YAML's merge: a
- *  document PyYAML reads gets the same values. The exceptions: ints
+ *  document PyYAML reads gets the same values, and keys are equal as
+ *  Python's == has them: 1, 1.0 and true are one key, and so are two
+ *  timestamps of one instant written otherwise. The exceptions: ints
  *  beyond 64 bits are text, as is a base 60 !!int with a part beyond 64
- *  bits even where later parts cancel it out; keys are equal as YAML has
- *  them, by tag and value, where Python's == also makes 1, 1.0 and true
- *  one key, and two timestamps of one instant written otherwise one key;
- *  and a base 60 float of more than 14 parts may differ in its last bits.
+ *  bits even where later parts cancel it out, and as keys they compare by
+ *  that text (Python's == makes 0x10000000000000000 and
+ *  18446744073709551616 one key); and a base 60 float of more than 14
+ *  parts may differ in its last bits.
  *  The syntax is YAML 1.2's, with two of libyaml's leniencies: a block
  *  scalar ending the input gets no final line feed, and a quoted scalar's
  *  or flow collection's later lines needn't be indented past the block it
@@ -844,7 +847,8 @@ OYL_API uint32_t oyl_node_target(const oyl_tree *t, uint32_t i);
  *  OYL_NO_NODE. @p key is the string key; when the mapping has none, the
  *  key a scalar written as @p key is, so "80" finds 80. Keys are equal
  *  when their tags and values are, as YAML compares them: 0x50 and 80
- *  are one key, 80 and "80" two. A key written twice gives its last
+ *  are one key, 80 and "80" two (but see oyl_node_entries() for go-yaml
+ *  v2's and PyYAML's). A key written twice gives its last
  *  value; << merges apply in the order of the document's dialect. A <<
  *  whose value can't be merged (not a mapping, an alias to one, or a
  *  sequence of those, which YAML's merge also takes through an alias) is
@@ -870,7 +874,10 @@ enum {
  *  array is allocated in @p a. Scalar keys are equal when their tags and
  *  values are (YAML 1.2.2 §3.2.1.3), so 1 and "1" are two keys and 0x1
  *  and 1 one (with oyl_schema_goyaml2(), keys are what go-yaml v2 hands a
- *  program: !foo x and x are one); collection keys are all kept. Returns OYL_ERR_PARSE under
+ *  program: !foo x and x are one; with oyl_schema_yaml11(), as PyYAML's
+ *  Python compares them: true, 1 and 1.0 are one, and a timestamp is its
+ *  instant); an int beyond 64 bits compares by its text. Collection keys
+ *  are all kept. Returns OYL_ERR_PARSE under
  *  OYL_ENTRIES_STRICT for a repeated key, the error YAML makes it, with
  *  @p *n the first key written again; OYL_ERR_LIMIT if @p map merges and
  *  the document's merges were too costly to work out; OYL_ERR_MEMORY;

@@ -941,6 +941,7 @@ uint32_t oyl_node_get_value(const oyl_tree *t, uint32_t map, const oyl_value *ke
     }
     oyl_key want;
     oyl_key_make(&want, tag, OYL_STR_NULL, OYL_OK, key);
+    if (t->schema->tagged == OYL_TAGGED_PYYAML) oyl_pyyaml_key(&want);
     bool oom = false;
     return value_of(t, get_key(t, map, &want, OYL_STR_NULL, &oom));
 }

@@ -33,6 +33,21 @@
   emitter still writes invalid UTF-8 as it is given, which Oyl now refuses
   to read back.
 
+- **PyYAML's keys are Python's.** With `oyl_dialect_yaml11()` (PyYAML's
+  types), keys are now equal as Python's `==` has them: `on`, `1` and `1.0`
+  are one key, so are `0.0` and `off`, and a timestamp is its instant, so
+  `2001-01-01T00:00:00Z` and `2000-12-31 19:00:00 -5` are one, though a
+  date and a datetime without a zone stay apart, as in Python. Trees,
+  merges and `oyl_node_get_value` follow it: the int 1 finds `on`. It was a
+  documented exception; PyYAML reads `{on: a, 1: b}` as `{True: 'b'}`, and
+  Oyl gave two keys. An int beyond 64 bits still compares by its text.
+
+  `oyl_upgrade` takes the same keys for PyYAML's. `on: a` and `1: b`, one
+  key to PyYAML, became `"on": a`, two keys; and `0.0: a` with `false: b`,
+  where nothing is rewritten, read as one key in PyYAML and two in YAML
+  1.2, unreported. Both are left and reported now, as a key set twice is.
+  Codex found it in review.
+
 ### Fixed
 
 - **The eager parser delivers a document that a `---` ends, though the next

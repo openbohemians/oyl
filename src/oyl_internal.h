@@ -224,6 +224,13 @@ void oyl_hash_base64(oyl_hasher *h, oyl_str b64);
  * !!binary that isn't base64, which go-yaml v2 refuses, too. */
 bool oyl_goyaml2_key(oyl_key *k, const oyl_schema *schema, oyl_str tag, oyl_str text);
 
+/* PyYAML's key for key `k` (tag and value) in its place: as Python compares
+ * dict keys, a bool, an int and a float are one when their numbers are
+ * (True, 1, 0b1, 1.0), under the int tag, and a timestamp is its instant,
+ * kept apart from a date and a naive one (oyl_schema.c). An int beyond 64
+ * bits stays its text. */
+void oyl_pyyaml_key(oyl_key *k);
+
 /* The tag of a scalar tagged !, the non-specific tag: a string, as YAML
  * 1.2 has it, or with PyYAML's schema the tag `text` resolves to as if
  * plain (oyl_schema.c) */
@@ -253,13 +260,15 @@ static inline void oyl_key_make(oyl_key *k, oyl_str tag, oyl_str text, oyl_statu
  * the key go-yaml v2 hands a program (oyl_goyaml2_key): a timestamp is
  * the string of its text, so 2001-01-01 and "2001-01-01" are one key, and
  * so are !foo x and x, and !!binary eA== and x. A scalar its tag rejects,
- * which go-yaml v2 refuses, keeps its tag. */
+ * which go-yaml v2 refuses, keeps its tag. With PyYAML's, the key Python
+ * compares (oyl_pyyaml_key): on, 1 and 1.0 are one. */
 static inline void oyl_key_of(oyl_key *k, const oyl_schema *schema, oyl_str tag, oyl_str text,
                               oyl_status st, const oyl_value *v) {
     tag = oyl_key_tag(schema, tag, text);
     if (st == OYL_OK && schema->tagged == OYL_TAGGED_GOYAML2 && oyl_goyaml2_key(k, schema, tag, text))
         return;
     oyl_key_make(k, tag, text, st, v);
+    if (st == OYL_OK && schema->tagged == OYL_TAGGED_PYYAML) oyl_pyyaml_key(k);
 }
 
 static inline int oyl_bytes_cmp(oyl_str a, oyl_str b) {

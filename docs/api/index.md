@@ -662,7 +662,12 @@ doesn't resolve (not `!!str`, `!!bool`, `!!int`, `!!float`, `!!null` or
 `!!timestamp`), is the string of its text, and a `!!binary` one the string
 of the bytes it decodes to. So `2001-01-01` and `"2001-01-01"` are one key
 too, as are `!foo x` and `x`, and `!!binary eA==` and `x`; a `!!binary`
-that isn't base64, which go-yaml v2 refuses, keeps its tag. `oyl_node_get` looks `key` up as a
+that isn't base64, which go-yaml v2 refuses, keeps its tag. With PyYAML's
+types keys are equal as Python's `==` has them: `on`, `1` and `1.0` are one
+key, so are `0.0` and `off`, and a timestamp is its instant
+(`2001-01-01T00:00:00Z` and `2000-12-31 19:00:00 -5` are one), apart from a
+date and from one without a zone. An int beyond 64 bits compares by its
+text. `oyl_node_get` looks `key` up as a
 string, and when the mapping has no such string, as the key a scalar
 written `key` is, so `"80"` finds `80`. `oyl_node_get_value` takes the
 key as an `oyl_value`, a scalar of its kind's tag (`!!null`, `!!bool`,

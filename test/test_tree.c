@@ -445,6 +445,18 @@ static const char *KEYS_TIMESTAMPS =
     "u:\n  2001-01-01: x\n"
     "v:\n  !!timestamp n: a\n  \"n\": b\n";
 
+/* keys PyYAML compares as Python does: a bool, an int and a float are one
+ * when their numbers are, and a timestamp is its instant, apart from a
+ * date and a naive one (each checked with real PyYAML 6.0.4) */
+static const char *KEYS_PYTHON =
+    "n:\n  on: a\n  1: b\n  1.0: c\n  0b1: d\n  2: e\n"
+    "z:\n  -0.0: a\n  0: b\n  off: c\n  0.0: d\n"
+    "f:\n  1.5: a\n  1.50: b\n  .nan: c\n  .NaN: d\n  .inf: e\n  .Inf: f\n"
+    "ts:\n  2001-01-01T00:00:00Z: a\n  2000-12-31 19:00:00 -5: b\n  2001-01-01 00:00:00: c\n"
+    "  2001-01-01: d\n  2001-01-01T00:00:00.1234567Z: e\n  2001-01-01T00:00:00.123456Z: f\n"
+    "  2001-01-01 00:00:00.0: g\n"
+    "big:\n  9007199254740993: a\n  9007199254740992.0: b\n";
+
 /* keys of tags go-yaml v2 doesn't resolve, and !!binary ones */
 static const char *KEYS_GOYAML2_TAGS =
     "l:\n  !foo x: a\n  x: b\n  !<tag:example.com,2000:y> y: c\n  'y': d\n  !!set z: e\n  z: f\n"
@@ -557,6 +569,27 @@ static void test_keys(void) {
     ASSERT(str_is(text_at(&x, "b.on"), "c"), "on is true in YAML 1.1");
     ASSERT(str_is(text_by_value(&x, "b", BOOL(true)), "c"), "true in YAML 1.1");
     ASSERT(entries_agree(&x), "entries and lookups agree on YAML 1.1's keys");
+    unload(&x);
+
+    /* PyYAML's keys are Python's: True == 1 == 1.0, a timestamp by its
+     * instant; YAML 1.2 keeps their tags apart */
+    x = load_with(KEYS_PYTHON, oyl_dialect_yaml11());
+    check_entries(&x, "n", 0, "0b1=d 2=e");
+    check_entries(&x, "z", 0, "0.0=d");
+    check_entries(&x, "f", 0, "1.50=b .NaN=d .Inf=f");
+    check_entries(&x, "ts", 0, "2000-12-31 19:00:00 -5=b 2001-01-01 00:00:00.0=g 2001-01-01=d "
+                               "2001-01-01T00:00:00.123456Z=f");
+    check_entries(&x, "big", 0, "9007199254740993=a 9007199254740992.0=b");
+    ASSERT(entries_status(&x, "n", OYL_ENTRIES_STRICT) == OYL_ERR_PARSE, "on and 1 repeat, in PyYAML");
+    ASSERT(str_is(text_by_value(&x, "n", INT(1)), "d") && str_is(text_by_value(&x, "n", BOOL(true)), "d") &&
+           str_is(text_by_value(&x, "n", FLOAT(1.0)), "d"), "1, true and 1.0 find on, in PyYAML");
+    ASSERT(str_is(text_by_value(&x, "z", BOOL(false)), "d") && str_is(text_by_value(&x, "z", FLOAT(-0.0)), "d"),
+           "false and -0.0 find 0, in PyYAML");
+    ASSERT(str_is(text_at(&x, "n.on"), "d") && str_is(text_at(&x, "z.off"), "d"), "on is 0b1, off is 0.0");
+    ASSERT(entries_agree(&x), "entries and lookups agree on Python's keys");
+    unload(&x);
+    x = load_with(KEYS_PYTHON, oyl_dialect_yaml12());
+    check_entries(&x, "n", 0, "on=a 1=b 1.0=c 0b1=d 2=e");
     unload(&x);
 
     /* go-yaml v2 hands a program a timestamp as its text, so as keys a

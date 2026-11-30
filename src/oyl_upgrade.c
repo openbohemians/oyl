@@ -71,6 +71,7 @@ enum {
 
 typedef struct {
     uint8_t what;
+    bool    told;     /* left and reported */
     size_t  fix;      /* its fix, plus one (0: none) */
     oyl_key expect;
 } node_plan;
@@ -566,7 +567,7 @@ static bool mergeable(const oyl_tree *t, uint32_t m, uint32_t v);
 static bool chomp_keeps_text(const upgrade *u, const oyl_node *n);
 
 /* Decide scalar i of doc d: rewrite it, or report it, or nothing */
-static void decide(upgrade *u, doc *d, uint32_t i) {
+static void decide_one(upgrade *u, doc *d, uint32_t i) {
     const oyl_tree *t = d->tree;
     const oyl_node *n = &t->nodes[i];
     node_plan *pl = &d->plan[i];
@@ -682,6 +683,12 @@ static void decide(upgrade *u, doc *d, uint32_t i) {
     pl->expect = target->key;
 }
 
+static void decide(upgrade *u, doc *d, uint32_t i) {
+    size_t had = u->nfixes;
+    decide_one(u, d, i);
+    if (d->plan[i].what == N_SKIP && u->nfixes > had) d->plan[i].told = true;
+}
+
 /* Undo k's rewrite, which would change how many keys its mapping has */
 static void undo_rewrite(upgrade *u, doc *d, uint32_t k, const char *why) {
     fix_rec *r = &u->fixes[d->plan[k].fix - 1];
@@ -689,6 +696,7 @@ static void undo_rewrite(upgrade *u, doc *d, uint32_t k, const char *why) {
     r->fix.after = (oyl_str){ "", 0 };
     r->fix.message = keepf(u, "%s; left, as %s", r->fix.message, why);
     d->plan[k].what = N_SKIP;
+    d->plan[k].told = true;
 }
 
 /* ── Merges ──────────────────────────────────────────────── */
@@ -950,7 +958,8 @@ typedef struct {
     uint32_t after;          /* what it's rewritten to, if it is, */
     uint32_t after_src[2];   /* and that as reader r reads a key */
     bool     known;
-    uint8_t  folded;         /* go-yaml v2 reads it as its text (1) or bytes (2), its tag aside */
+    uint8_t  folded[2];      /* reader r reads it as its text (1) or bytes (2), its tag aside
+                              * (go-yaml v2), or as Python compares it (3, PyYAML) */
     bool     joined;         /* reported by joined_keys */
 } key_nums;
 
@@ -978,7 +987,7 @@ typedef struct {
     key_nums           *by_node;
     uint32_t           *seen, *stack, *list;
     uint64_t            pass, jpass;
-    int                 goyaml2;   /* go-yaml v2's reader, for joined_keys; -1: none, or no tags */
+    bool                join[2];   /* joined_keys for reader r: PyYAML, or go-yaml v2 with tags */
 } clash_check;
 
 static uint32_t number_of(clash_check *c, const oyl_key *key) {
@@ -1009,11 +1018,17 @@ static uint32_t number_of(clash_check *c, const oyl_key *key) {
 
 /* A scalar reader r reads as `k` (read_as), as a key: go-yaml v2 reads a
  * key of a tag it doesn't resolve as its text, a !!binary one as its bytes
- * (oyl_goyaml2_key). *folded, if given, says which. */
+ * (oyl_goyaml2_key), and PyYAML compares keys as Python does, true, 1 and
+ * 1.0 one (oyl_pyyaml_key). *folded, if given, says which. */
 static oyl_key as_key(const reader *r, oyl_key k, uint8_t *folded) {
-    if (r->schema->tagged == OYL_TAGGED_GOYAML2 && k.value.kind == OYL_VALUE_STR &&
-        oyl_goyaml2_key(&k, r->schema, k.tag, k.value.as.s) && folded)
-        *folded = k.value.kind == OYL_VALUE_BASE64 ? 2 : 1;
+    if (r->schema->tagged == OYL_TAGGED_GOYAML2) {
+        if (k.value.kind == OYL_VALUE_STR && oyl_goyaml2_key(&k, r->schema, k.tag, k.value.as.s) && folded)
+            *folded = k.value.kind == OYL_VALUE_BASE64 ? 2 : 1;
+    } else if (r->schema->tagged == OYL_TAGGED_PYYAML) {
+        oyl_key was = k;
+        oyl_pyyaml_key(&k);
+        if (folded && oyl_key_cmp(&was, &k) != 0) *folded = 3;
+    }
     return k;
 }
 
@@ -1032,7 +1047,7 @@ static const key_nums *nums_of(clash_check *c, const doc *d, uint32_t k) {
     upgrade *u = c->u;
     x->known = true;
     x->src[0] = x->src[1] = NO_READING;
-    for (int r = 0; r < u->nsrc; r++) x->src[r] = number_read(c, &u->src[r], d->tree, k, &x->folded);
+    for (int r = 0; r < u->nsrc; r++) x->src[r] = number_read(c, &u->src[r], d->tree, k, &x->folded[r]);
     x->core = number_read(c, &u->core, d->tree, k, NULL);
     /* rewritten, every reader reads it as expected (spell), as a key as each reads one */
     bool changed = d->plan[k].what == N_CHANGED;
@@ -1091,39 +1106,46 @@ static uint32_t add_keys(clash_check *c, const doc *d, uint32_t s, uint32_t n) {
     return n;
 }
 
-/* Report key k, if go-yaml v2 reads it as one with another key only for
- * ignoring its tag: true if it does */
-static bool report_joined(clash_check *c, doc *d, uint32_t k) {
+/* Report key k, if reader g reads it as one with another key only for
+ * ignoring its tag (go-yaml v2) or comparing as Python does (PyYAML):
+ * true if it does */
+static bool report_joined(clash_check *c, doc *d, uint32_t k, int g) {
     upgrade *u = c->u;
     key_nums *x = &c->by_node[k];
     node_plan *pl = &d->plan[k];
-    if (!x->folded) return false;
-    if (x->joined || pl->what == N_REMOVED) return true;
+    if (!x->folded[g]) return false;
+    /* one left is reported already */
+    if (x->joined || pl->what == N_REMOVED || (pl->what == N_SKIP && pl->told)) return true;
     x->joined = true;
-    const char *as = x->folded == 2 ? "the bytes it decodes to" : "its text";
+    const char *as = x->folded[g] == 3 ? "its number, as Python compares keys (true, 1 and 1.0 are one, "
+                                         "and a timestamp is its instant)"
+                   : x->folded[g] == 2 ? "the bytes it decodes to, its tag aside"
+                                       : "its text, its tag aside";
     if (pl->what == N_CHANGED) {
-        undo_rewrite(u, d, k, keepf(u, "%s reads it as %s, its tag aside, so as another key of its "
-                                       "mapping", u->src[c->goyaml2].name, as));
+        undo_rewrite(u, d, k, keepf(u, "%s reads it as %s, so as another key of its mapping",
+                                    u->src[g].name, as));
         return true;
     }
     const oyl_tree *t = d->tree;
     const oyl_node *n = &t->nodes[k];
     size_t tok = token_start(u, t->base + n->start, t->base + n->end);
     add_fix(u, OYL_FIX_SCALAR, tok, token_end(u, tok, t->base + n->end), (oyl_str){ NULL, 0 }, false,
-            keepf(u, "%s reads this key as %s, its tag aside, so as another key of its mapping; "
-                     "YAML 1.2 as two keys: left", u->src[c->goyaml2].name, as));
+            keepf(u, "%s reads this key as %s, so as another key of its mapping; "
+                     "YAML 1.2 as two keys: left", u->src[g].name, as));
     pl->what = N_SKIP;
+    pl->told = true;
     return true;
 }
 
 /* Report the keys of mapping m (the n in the list, written or merged) that
- * go-yaml v2 reads as one, as it reads a key of a tag it doesn't resolve as
- * its text and a !!binary one as its bytes, and YAML 1.2 apart in the
- * output: !foo x and x. No spelling keeps the tag and joins them in YAML
- * 1.2. One pass, by the keys' numbers. */
-static void joined_keys(clash_check *c, doc *d, uint32_t n) {
+ * reader g reads as one and YAML 1.2 apart in the output: !foo x and x to
+ * go-yaml v2, as it reads a key of a tag it doesn't resolve as its text and
+ * a !!binary one as its bytes; 0.0 and false to PyYAML, as Python compares
+ * them. No spelling keeps the tag or the type and joins them in YAML 1.2,
+ * and a key set twice is the file's mistake. One pass, by the keys'
+ * numbers. */
+static void joined_keys(clash_check *c, doc *d, uint32_t n, int g) {
     upgrade *u = c->u;
-    int g = c->goyaml2;
     c->jpass++;
     for (uint32_t i = 0; i < n && !u->oom; i++) {
         uint32_t k = c->list[i];
@@ -1135,8 +1157,8 @@ static void joined_keys(clash_check *c, doc *d, uint32_t n) {
             e->jpass = c->jpass;
             e->jout = out;
             e->jkey = k;
-        } else if (e->jout != out && !report_joined(c, d, k)) {
-            report_joined(c, d, e->jkey);
+        } else if (e->jout != out && !report_joined(c, d, k, g)) {
+            report_joined(c, d, e->jkey, g);
         }
     }
 }
@@ -1195,23 +1217,25 @@ static void mapping_clashes(clash_check *c, doc *d, uint32_t m) {
             }
         }
     }
-    if (c->goyaml2 >= 0 && !u->oom) joined_keys(c, d, n);
+    for (int r = 0; r < u->nsrc && !u->oom; r++)
+        if (c->join[r]) joined_keys(c, d, n, r);
 }
 
 /* mapping_clashes for each mapping of a document */
 static void key_clashes(upgrade *u, doc *d) {
     const oyl_tree *t = d->tree;
     size_t len = t->len ? t->len : 1;
-    clash_check c = { .u = u, .hk = oyl_parser_hash_key(u->p), .goyaml2 = -1 };
-    /* joined_keys: for go-yaml v2's reader, where a scalar is tagged */
-    for (int r = 0; r < u->nsrc; r++)
-        if (u->src[r].schema->tagged == OYL_TAGGED_GOYAML2) c.goyaml2 = r;
+    clash_check c = { .u = u, .hk = oyl_parser_hash_key(u->p) };
+    /* joined_keys: for PyYAML's reader, and go-yaml v2's where a scalar is
+     * tagged */
     bool tagged = false;
-    for (uint32_t i = 0; i < t->len && c.goyaml2 >= 0 && !tagged; i++) {
+    for (uint32_t i = 0; i < t->len && !tagged; i++) {
         oyl_str tag = t->nodes[i].kind == OYL_NODE_SCALAR ? explicit_tag(t, i) : (oyl_str){ NULL, 0 };
         tagged = tag.len > 1 || (tag.len == 1 && tag.data[0] != '!');
     }
-    if (!tagged) c.goyaml2 = -1;
+    for (int r = 0; r < u->nsrc; r++)
+        c.join[r] = u->src[r].schema->tagged == OYL_TAGGED_PYYAML ||
+                    (u->src[r].schema->tagged == OYL_TAGGED_GOYAML2 && tagged);
     c.by_node = calloc(len, sizeof *c.by_node);
     c.seen = calloc(len, sizeof *c.seen);
     c.stack = malloc(len * sizeof *c.stack);
