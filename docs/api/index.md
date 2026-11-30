@@ -748,7 +748,10 @@ PyYAML, `%YAML 1.2` to go-yaml v2). A document choosing YAML 1.2 by its
 directives is left alone. `out` and `fixes` are in the parser's arena;
 errors are reported as parse errors. The output is read again in each
 reader and in YAML 1.2: if any scalar reads otherwise than decided, the
-call fails (`OYL_ERR_PARSE`) instead of returning it.
+call fails (`OYL_ERR_PARSE`) instead of returning it. Merges too costly to
+check, past a bound that grows with the document as a tree's does, are
+`OYL_ERR_LIMIT`: the time the upgrade takes grows with the file's size, not
+faster.
 
 | Flag | Effect |
 |------|--------|

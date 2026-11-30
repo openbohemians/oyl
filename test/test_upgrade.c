@@ -470,6 +470,21 @@ static void test_merges(void) {
            "1 merged under 1.0: reported");
     r = upgrade("2001-01-01: a\n2001-01-01 00:00:00: b\n", PYYAML, 0);
     ASSERT(r.status == OYL_OK && r.fixed == 2, "a date and a datetime: two keys, rewritten");
+    /* a rewrite undone in a later mapping gives its key its reading back in
+     * an earlier one merging it too, which is checked again (found in
+     * review: the self-check refused it, or with merges too costly to check
+     * the key count changed) */
+    r = upgrade("b: &b\n  on: 1\nm:\n  <<: *b\n  on: 2\nk:\n  <<: *b\n  yes: 3\n", PYYAML, 0);
+    ASSERT(r.status == OYL_OK && strcmp(r.out, "b: &b\n  on: 1\nm:\n  <<: *b\n  on: 2\nk:\n  <<: *b\n  yes: 3\n") == 0 &&
+           r.nfixes == 3 && !r.fixed, "an undo in a later mapping, looked at again");
+    r = upgrade("b: &b {n: 1}\nm: {<<: *b, n: 2}\nk: {<<: *b, no: 3}\n", GOYAML2, 0);
+    ASSERT(r.status == OYL_OK && strcmp(r.out, "b: &b {n: 1}\nm: {<<: *b, n: 2}\nk: {<<: *b, no: 3}\n") == 0 &&
+           r.nfixes == 3 && !r.fixed, "... go-yaml v2's");
+    r = upgrade("b: &b {n: 1}\nm: {<<: *b, n: 2}\nk: {<<: *b, no: 3}\n", UNKNOWN, 0);
+    ASSERT(r.status == OYL_OK && !r.fixed, "... the reader unknown");
+    /* an empty mapping merged has no key to override (found in review) */
+    r = upgrade("a: 1\n<<: {}\n", GOYAML2, 0);
+    ASSERT(r.status == OYL_OK && strcmp(r.out, "a: 1\n<<: {}\n") == 0 && !r.nfixes, "an empty mapping merged");
     /* a value can be rewritten where its key isn't */
     r = upgrade("1: yes\n0b1: no\n", PYYAML, 0);
     ASSERT(r.status == OYL_OK && strcmp(r.out, "1: true\n0b1: false\n") == 0, "... its values rewritten");
@@ -788,6 +803,30 @@ static void test_limits(void) {
         oyl_parser_free(p);
         oyl_arena_free(a);
     }
+
+    /* merges past the tree's bound can't be checked: OYL_ERR_LIMIT, never
+     * an output with the checks skipped (a key rewritten, merged in each) */
+    enum { MERGED = 1500, MERGING = 800 };
+    cap = (MERGED + MERGING) * 24;
+    yaml = malloc(cap);
+    len = (size_t)snprintf(yaml, cap, "b: &b\n  yes: 1\n");
+    for (int i = 0; i < MERGED; i++) len += (size_t)snprintf(yaml + len, cap - len, "  k%d: 1\n", i);
+    for (int i = 0; i < MERGING; i++) len += (size_t)snprintf(yaml + len, cap - len, "m%d: {x: 1, <<: *b}\n", i);
+    for (int reader = UNKNOWN; reader <= GOYAML2; reader++) {
+        oyl_arena *a = oyl_arena_new(4096);
+        oyl_parser *p = oyl_parser_new(yaml, len, a);
+        if (reader == PYYAML) oyl_parser_set_dialect(p, oyl_dialect_yaml11());
+        if (reader == GOYAML2) oyl_parser_set_dialect(p, oyl_dialect_goyaml2());
+        oyl_str out;
+        const oyl_fix *fx;
+        size_t nf = 0;
+        oyl_status st = oyl_upgrade(p, 0, &out, &fx, &nf);
+        ASSERT(st == OYL_ERR_LIMIT && !out.data && strstr(oyl_parser_error(p), "too costly"),
+               "merges too costly to check: OYL_ERR_LIMIT");
+        oyl_parser_free(p);
+        oyl_arena_free(a);
+    }
+    free(yaml);
 }
 
 /* ── Read from outside ───────────────────────────────────── */

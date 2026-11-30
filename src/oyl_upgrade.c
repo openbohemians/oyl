@@ -88,6 +88,12 @@ typedef struct {
     size_t  start, end;
 } fix_rec;
 
+/* A key of a mapping merged: the mapping, and the key's node (a scalar's
+ * or collection's, as oyl_node_entries gives it) */
+typedef struct {
+    uint32_t map, node;
+} mkey;
+
 /* A warning heard while reading */
 typedef struct {
     size_t      offset;
@@ -123,6 +129,16 @@ typedef struct {
     size_t     *cover;      /* what rewrites and comment-outs replaced: start, end, sorted */
     size_t      ncover;
     oyl_arena  *tmp;        /* for a merge source's entries, reset for each */
+    /* has_key: the keys of each mapping merged, hashed once per document */
+    mkey       *mkeys;
+    size_t      mkeys_cap, mkeys_len;
+    uint8_t    *mhashed;    /* by node: its keys are in mkeys */
+    uint32_t   *mk;         /* a mapping's << that merge (merges()) */
+    size_t      mk_cap;
+    size_t      nundone;    /* rewrites undone (key_clashes looks again) */
+    uint64_t    budget;     /* what the merge checks may still do, in the document */
+    bool        limit;      /* past it, or past the tree's: OYL_ERR_LIMIT */
+    size_t      limit_at;
     bool        oom;
 } upgrade;
 
@@ -691,6 +707,7 @@ static void decide(upgrade *u, doc *d, uint32_t i) {
 
 /* Undo k's rewrite, which would change how many keys its mapping has */
 static void undo_rewrite(upgrade *u, doc *d, uint32_t k, const char *why) {
+    u->nundone++;
     fix_rec *r = &u->fixes[d->plan[k].fix - 1];
     r->fix.fixed = false;
     r->fix.after = (oyl_str){ "", 0 };
@@ -735,21 +752,84 @@ static oyl_key key_of(const oyl_tree *t, uint32_t n) {
     return k;
 }
 
-/* Has mapping m, its merges applied, the key `key`, or if that's NULL the
- * collection `coll`? */
-static bool has_key(upgrade *u, const oyl_tree *t, uint32_t m, const oyl_key *key, uint32_t coll) {
+/* The merge checks spend from a budget, as the tree's merges do, so that a
+ * file can't make them take time as the square of its size: past it, the
+ * upgrade is OYL_ERR_LIMIT, never a check skipped. False then. */
+static bool spend(upgrade *u, uint64_t n, size_t at) {
+    if (u->budget >= n) {
+        u->budget -= n;
+        return true;
+    }
+    if (!u->limit) u->limit_at = at;
+    u->limit = true;
+    u->budget = 0;
+    return false;
+}
+
+/* A key of mapping `map`, a scalar's `key` or collection `node`, hashed */
+static uint64_t mkey_hash(upgrade *u, uint32_t map, uint32_t node, const oyl_key *key) {
+    const oyl_hash_key *hk = oyl_parser_hash_key(u->p);
+    uint64_t h = key ? oyl_key_hash(hk, key) : oyl_hash_u64(hk, node);
+    return h ^ (map * 0x9E3779B97F4A7C15u);
+}
+
+/* Mapping m's keys, merges applied, into the table, once */
+static bool hash_keys(upgrade *u, const oyl_tree *t, uint32_t m) {
+    if (u->mhashed[m]) return true;
     const oyl_pair *pairs;
     size_t n;
     oyl_arena_reset(u->tmp);
     oyl_status st = oyl_node_entries(t, m, 0, u->tmp, &pairs, &n);
     if (st == OYL_ERR_MEMORY) u->oom = true;
-    if (st != OYL_OK) return false;
+    if (st == OYL_ERR_LIMIT) spend(u, UINT64_MAX, t->base + t->nodes[m].start);
+    if (st != OYL_OK || !spend(u, n, t->base + t->nodes[m].start)) return false;
+    if (!u->mkeys_cap || (u->mkeys_len + n) * 2 > u->mkeys_cap) {
+        size_t nc = u->mkeys_cap ? u->mkeys_cap : 64;
+        while ((u->mkeys_len + n) * 2 > nc) nc *= 2;
+        mkey *nt = malloc(nc * sizeof *nt);
+        if (!nt) { u->oom = true; return false; }
+        memset(nt, 0xff, nc * sizeof *nt);
+        for (size_t i = 0; i < u->mkeys_cap; i++) {
+            mkey e = u->mkeys[i];
+            if (e.map == UINT32_MAX) continue;
+            uint32_t s = oyl_node_target(t, e.node);
+            oyl_key k;
+            bool scalar = t->nodes[s].kind == OYL_NODE_SCALAR;
+            if (scalar) k = key_of(t, s);
+            size_t j = mkey_hash(u, e.map, s, scalar ? &k : NULL) & (nc - 1);
+            while (nt[j].map != UINT32_MAX) j = (j + 1) & (nc - 1);
+            nt[j] = e;
+        }
+        free(u->mkeys);
+        u->mkeys = nt;
+        u->mkeys_cap = nc;
+    }
     for (size_t i = 0; i < n; i++) {
         uint32_t s = oyl_node_target(t, pairs[i].key);
+        oyl_key k;
+        bool scalar = t->nodes[s].kind == OYL_NODE_SCALAR;
+        if (scalar) k = key_of(t, s);
+        size_t j = mkey_hash(u, m, s, scalar ? &k : NULL) & (u->mkeys_cap - 1);
+        while (u->mkeys[j].map != UINT32_MAX) j = (j + 1) & (u->mkeys_cap - 1);
+        u->mkeys[j] = (mkey){ m, s };
+        u->mkeys_len++;
+    }
+    u->mhashed[m] = 1;
+    return true;
+}
+
+/* Has mapping m, its merges applied, the key `key`, or if that's NULL the
+ * collection `coll`? By its keys, hashed once. */
+static bool has_key(upgrade *u, const oyl_tree *t, uint32_t m, const oyl_key *key, uint32_t coll) {
+    if (!hash_keys(u, t, m) || !spend(u, 1, t->base + t->nodes[m].start)) return false;
+    size_t j = mkey_hash(u, m, coll, key) & (u->mkeys_cap - 1);
+    for (; u->mkeys[j].map != UINT32_MAX; j = (j + 1) & (u->mkeys_cap - 1)) {
+        mkey e = u->mkeys[j];
+        if (e.map != m) continue;
         if (!key) {
-            if (s == coll) return true;
-        } else if (t->nodes[s].kind == OYL_NODE_SCALAR) {
-            oyl_key k = key_of(t, s);
+            if (e.node == coll) return true;
+        } else if (t->nodes[e.node].kind == OYL_NODE_SCALAR) {
+            oyl_key k = key_of(t, e.node);
             if (oyl_key_cmp(&k, key) == 0) return true;
         }
     }
@@ -853,14 +933,14 @@ static bool comment_out(upgrade *u, doc *d, uint32_t m, uint32_t k, uint32_t v) 
 }
 
 /* Keys written before a << whose merge has them: go-yaml v2 reads the
- * merged value, PyYAML and YAML 1.2 the written one */
+ * merged value, PyYAML and YAML 1.2 the written one. Each key is looked up
+ * in the mappings each later << merges, by their keys hashed once. */
 static void merges(upgrade *u, doc *d, uint32_t m) {
     const oyl_tree *t = d->tree;
     const oyl_node *nodes = t->nodes;
     uint32_t npairs = nodes[m].len;
     /* the << pairs' keys, usually none: then nothing to do */
-    uint32_t mk[8], nmk = 0, last_mk = 0;
-    bool many = false;
+    size_t nmk = 0;
     for (uint32_t pi = 0, k = m + 1; pi < npairs; pi++) {
         uint32_t v = k + nodes[k].span;
         if (oyl_tree_merge_key(t, k) && mergeable(t, m, v)) {
@@ -872,29 +952,27 @@ static void merges(upgrade *u, doc *d, uint32_t m) {
                 d->plan[m].what = N_SKIP;
                 return;
             }
-            if (nmk < 8) mk[nmk++] = k; else many = true;
-            last_mk = k;
+            if (!grow((void **)&u->mk, &u->mk_cap, nmk + 1, sizeof *u->mk)) {
+                u->oom = true;
+                return;
+            }
+            u->mk[nmk++] = k;
         }
         k = v + nodes[v].span;
     }
     if (!nmk) return;
+    uint32_t last_mk = u->mk[nmk - 1];
+    size_t later = 0;   /* the first << after the key */
     uint32_t k = m + 1;
-    for (uint32_t pi = 0; pi < npairs && k < last_mk; pi++) {
+    for (uint32_t pi = 0; pi < npairs && k < last_mk && !u->oom && !u->limit; pi++) {
         uint32_t v = k + nodes[k].span;
         uint32_t next = v + nodes[v].span;
+        while (later < nmk && u->mk[later] <= k) later++;
         if (!(oyl_tree_merge_key(t, k) && mergeable(t, m, v))) {
             bool over = false;
-            if (!many) {
-                for (uint32_t j = 0; j < nmk && !over; j++)
-                    if (mk[j] > k) over = merged_in(u, t, mk[j] + nodes[mk[j]].span, k);
-            } else {   /* more than 8 merges: each later pair */
-                uint32_t o = next;
-                for (uint32_t pj = pi + 1; pj < npairs && !over; pj++) {
-                    uint32_t ov = o + nodes[o].span;
-                    if (oyl_tree_merge_key(t, o) && mergeable(t, m, ov)) over = merged_in(u, t, ov, k);
-                    o = ov + nodes[ov].span;
-                }
-            }
+            for (size_t j = later; j < nmk && !over && !u->limit; j++)
+                over = merged_in(u, t, u->mk[j] + nodes[u->mk[j]].span, k);
+            if (u->oom || u->limit) return;
             if (over) {
                 size_t at = t->base + nodes[k].start, to = t->base + nodes[v].end;
                 if (to < at) to = at;
@@ -986,6 +1064,7 @@ typedef struct {
     size_t              tcap;
     key_nums           *by_node;
     uint32_t           *seen, *stack, *list;
+    uint32_t            walk;      /* push_merged's, one for each mapping_clashes */
     uint64_t            pass, jpass;
     bool                join[2];   /* joined_keys for reader r: PyYAML, or go-yaml v2 with tags */
 } clash_check;
@@ -1171,20 +1250,49 @@ static void joined_keys(clash_check *c, doc *d, uint32_t n, int g) {
  * `0b1` to PyYAML, as it would change which value key 1 has. Every key merged
  * counts, those overridden on the way too: they're rewritten as well. A key
  * left has its readings back, so look again. */
+/* Does mapping m merge one mapping and have no key of its own? Then it has
+ * that one's keys, and that one's check is its own: that one, or NO_NODE */
+#define NO_NODE UINT32_MAX
+static uint32_t merges_one(const doc *d, uint32_t m) {
+    const oyl_tree *t = d->tree;
+    const oyl_node *nodes = t->nodes;
+    uint32_t merged = 0, one = NO_NODE;
+    for (uint32_t pi = 0, k = m + 1; pi < nodes[m].len; pi++) {
+        uint32_t v = k + nodes[k].span, first;
+        if (oyl_tree_merge_key(t, k) && mergeable(t, m, v)) {
+            merged += merge_items(t, v, &first);
+            one = oyl_node_target(t, first);
+        } else if (d->plan[k].what != N_REMOVED) {
+            return NO_NODE;
+        }
+        k = v + nodes[v].span;
+    }
+    return merged == 1 ? one : NO_NODE;
+}
+
 static void mapping_clashes(clash_check *c, doc *d, uint32_t m) {
     const oyl_tree *t = d->tree;
     upgrade *u = c->u;
-    uint32_t sp = 0;
-    push_merged(t, m, m + 1, c->seen, c->stack, &sp);
+    size_t at = t->base + t->nodes[m].start;
+    if (merges_one(d, m) != NO_NODE) return;
+    if (c->walk == UINT32_MAX) {
+        memset(c->seen, 0, (t->len ? t->len : 1) * sizeof *c->seen);
+        c->walk = 0;
+    }
+    uint32_t walk = ++c->walk, sp = 0;
+    if (!spend(u, (uint64_t)t->nodes[m].len + 1, at)) return;
+    push_merged(t, m, walk, c->seen, c->stack, &sp);
     uint32_t n = add_keys(c, d, m, 0);
     while (sp) {
         uint32_t s = c->stack[--sp];
-        push_merged(t, s, m + 1, c->seen, c->stack, &sp);
+        if (!spend(u, (uint64_t)t->nodes[s].len + 1, at)) return;
+        push_merged(t, s, walk, c->seen, c->stack, &sp);
         n = add_keys(c, d, s, n);
     }
     bool again = false;
     for (uint32_t i = 0; i < n && !again; i++) again = d->plan[c->list[i]].what == N_CHANGED;
     while (again && !u->oom) {
+        if (!spend(u, n, at)) return;
         again = false;
         c->pass++;
         for (uint32_t i = 0; i < n; i++) {
@@ -1218,7 +1326,7 @@ static void mapping_clashes(clash_check *c, doc *d, uint32_t m) {
         }
     }
     for (int r = 0; r < u->nsrc && !u->oom; r++)
-        if (c->join[r]) joined_keys(c, d, n, r);
+        if (c->join[r] && spend(u, n, at)) joined_keys(c, d, n, r);
 }
 
 /* mapping_clashes for each mapping of a document */
@@ -1243,9 +1351,15 @@ static void key_clashes(upgrade *u, doc *d) {
     if (!c.by_node || !c.seen || !c.stack || !c.list) {
         u->oom = true;
     } else {
-        for (uint32_t i = 0; i < t->len && !u->oom; i++)
-            if (t->nodes[i].kind == OYL_NODE_MAPPING && d->plan[i].what != N_REMOVED)
-                mapping_clashes(&c, d, i);
+        /* a rewrite undone gives its key its reading back, in each mapping
+         * merging it, those checked before too: again, until none is */
+        size_t undone;
+        do {
+            undone = u->nundone;
+            for (uint32_t i = 0; i < t->len && !u->oom && !u->limit; i++)
+                if (t->nodes[i].kind == OYL_NODE_MAPPING && d->plan[i].what != N_REMOVED)
+                    mapping_clashes(&c, d, i);
+        } while (u->nundone != undone && !u->oom && !u->limit);
     }
     free(c.nums);
     free(c.table);
@@ -1424,18 +1538,17 @@ static void chomp_left(upgrade *u, doc *d, uint32_t i, size_t at, const reading 
  * equal, or part from one (key_clashes). Rewritten, removed or left, it
  * stays as it is. */
 static void chomp_key(upgrade *u, doc *d) {
-    for (size_t h = 0; h < u->nheard && !u->oom; h++) {
-        uint32_t i;
-        if (u->heard[h].msg == oyl_msg_flow_indent || chomped(u, u->heard[h].offset, &i) != d) continue;
-        const oyl_node *n = &d->tree->nodes[i];
-        if (!(n->flags & OYL_NODE_KEY) || !chomp_keeps_text(u, n) || d->plan[i].what != N_SAME) continue;
-        reading c = { 0 }, x = { 0 };
-        int who = 0, r = break_reads(u, d, i, &c, &x, &who);
-        if (u->oom) return;
-        if (r > 0) chomp_break(u, d, i, &c);
-        else if (r < 0) chomp_left(u, d, i, u->heard[h].offset, &c, &x, who);
-        /* YAML 1.2 rejecting it: stripped (chomp), its value kept */
-    }
+    /* one block scalar ends the input: in the last document, if any */
+    uint32_t i;
+    if (u->eof_at == SIZE_MAX || d != &u->docs[u->ndocs - 1] || chomped(u, u->eof_at, &i) != d) return;
+    const oyl_node *n = &d->tree->nodes[i];
+    if (!(n->flags & OYL_NODE_KEY) || !chomp_keeps_text(u, n) || d->plan[i].what != N_SAME) return;
+    reading c = { 0 }, x = { 0 };
+    int who = 0, r = break_reads(u, d, i, &c, &x, &who);
+    if (u->oom) return;
+    if (r > 0) chomp_break(u, d, i, &c);
+    else if (r < 0) chomp_left(u, d, i, u->eof_at, &c, &x, who);
+    /* YAML 1.2 rejecting it: stripped (chomp), its value kept */
 }
 
 static void chomp(upgrade *u, size_t at) {
@@ -1508,6 +1621,13 @@ static void directive(upgrade *u, size_t k) {
 static oyl_status fail(upgrade *u, size_t at, const char *msg) {
     oyl_parser_fail(u->p, OYL_ERR_PARSE, mark_at(u, at), msg);
     return OYL_ERR_PARSE;
+}
+
+/* Merges too costly to work out or check: OYL_ERR_LIMIT, as the tree's */
+static oyl_status too_costly(upgrade *u, size_t at) {
+    oyl_parser_fail(u->p, OYL_ERR_LIMIT, mark_at(u, at),
+                    "the merges are too costly for oyl_upgrade to check");
+    return OYL_ERR_LIMIT;
 }
 
 /* The output, read by dialect `dl` (reader `r`), against the plans: each
@@ -1603,65 +1723,84 @@ static oyl_status spread_left(doc *d) {
 }
 
 /* Every mapping that merges as a program reads it: nothing commented out
- * that go-yaml v2 reads, and, unless reported, alike in each tree */
-static oyl_status check_merges(upgrade *u, oyl_tree **trees[], int n, oyl_arena *a) {
-    for (size_t k = 0; k < u->ndocs; k++) {
-        doc *d = &u->docs[k];
-        if (d->left) continue;
-        oyl_status left = spread_left(d);
-        if (left != OYL_OK) return left;
-        /* output node j's input node, for the mappings whose merges disagree */
-        const oyl_tree *it = d->tree;
-        uint32_t j = 0;
-        for (uint32_t i = 0; i < it->len; i++) {
-            if (d->plan[i].what == N_REMOVED) continue;
-            bool merging = false;
-            if (it->nodes[i].kind == OYL_NODE_MAPPING) {
-                uint32_t c = i + 1;
-                for (uint32_t pi = 0; pi < it->nodes[i].len; pi++) {
-                    if (oyl_tree_merge_key(it, c)) merging = true;
-                    c += it->nodes[c].span;
-                    c += it->nodes[c].span;
-                }
+ * that go-yaml v2 reads, and, unless reported, alike in each tree. Those
+ * that merge one mapping and have no keys of their own all have its keys:
+ * the first of them for each is checked (`once`). */
+static oyl_status check_merges_in(upgrade *u, doc *d, size_t k, oyl_tree **trees[], int n, uint8_t *once) {
+    /* output node j's input node, for the mappings whose merges disagree */
+    const oyl_tree *it = d->tree;
+    uint32_t j = 0;
+    for (uint32_t i = 0; i < it->len; i++) {
+        if (d->plan[i].what == N_REMOVED) continue;
+        bool merging = false;
+        if (it->nodes[i].kind == OYL_NODE_MAPPING) {
+            uint32_t c = i + 1;
+            for (uint32_t pi = 0; pi < it->nodes[i].len; pi++) {
+                if (oyl_tree_merge_key(it, c)) merging = true;
+                c += it->nodes[c].span;
+                c += it->nodes[c].span;
             }
-            const oyl_pair *p0, *pr;
-            size_t n0, nr;
-            if (merging && it->merge == OYL_MERGE_ORDERED) {
-                oyl_status st = oyl_node_entries(it, i, 0, a, &p0, &n0);
-                if (st == OYL_ERR_MEMORY) return st;
-                for (size_t e = 0; st == OYL_OK && e < n0; e++)
-                    if (d->plan[p0[e].key].what == N_REMOVED || d->plan[p0[e].value].what == N_REMOVED)
-                        return fail(u, it->base + it->nodes[i].start,
-                                    "oyl_upgrade commented out a key go-yaml v2 reads "
-                                    "(a bug in oyl_upgrade)");
-            }
-            if (merging && d->plan[i].what != N_SKIP) {
-                oyl_status st = oyl_node_entries(trees[0][k], j, 0, a, &p0, &n0);
-                if (st == OYL_ERR_MEMORY) return st;
-                for (int r = 1; r < n && st == OYL_OK; r++) {
-                    oyl_status sr = oyl_node_entries(trees[r][k], j, 0, a, &pr, &nr);
-                    if (sr == OYL_ERR_MEMORY) return sr;
-                    if (sr != OYL_OK || nr != n0 || memcmp(pr, p0, n0 * sizeof *p0) != 0)
-                        return fail(u, it->base + it->nodes[i].start,
-                                    "after oyl_upgrade the readers merge this mapping otherwise "
-                                    "(a bug in oyl_upgrade)");
-                }
-            }
-            j++;
         }
+        uint32_t one = merging ? merges_one(d, i) : NO_NODE;
+        if (one != NO_NODE) {
+            if (once[one]) merging = false;
+            once[one] = 1;
+        }
+        const oyl_pair *p0, *pr;
+        size_t n0, nr;
+        size_t at = it->base + it->nodes[i].start;
+        oyl_arena *a = u->tmp;   /* the entries, for this mapping only */
+        oyl_arena_reset(a);
+        if (merging && it->merge == OYL_MERGE_ORDERED) {
+            oyl_status st = oyl_node_entries(it, i, 0, a, &p0, &n0);
+            if (st == OYL_ERR_LIMIT) return too_costly(u, at);
+            if (st == OYL_ERR_MEMORY) return st;
+            for (size_t e = 0; st == OYL_OK && e < n0; e++)
+                if (d->plan[p0[e].key].what == N_REMOVED || d->plan[p0[e].value].what == N_REMOVED)
+                    return fail(u, at, "oyl_upgrade commented out a key go-yaml v2 reads (a bug in oyl_upgrade)");
+        }
+        if (merging && d->plan[i].what != N_SKIP) {
+            oyl_status st = oyl_node_entries(trees[0][k], j, 0, a, &p0, &n0);
+            if (st == OYL_ERR_LIMIT) return too_costly(u, at);
+            if (st == OYL_ERR_MEMORY) return st;
+            for (int r = 1; r < n && st == OYL_OK; r++) {
+                oyl_status sr = oyl_node_entries(trees[r][k], j, 0, a, &pr, &nr);
+                if (sr == OYL_ERR_LIMIT) return too_costly(u, at);
+                if (sr == OYL_ERR_MEMORY) return sr;
+                if (sr != OYL_OK || nr != n0 || memcmp(pr, p0, n0 * sizeof *p0) != 0)
+                    return fail(u, at, "after oyl_upgrade the readers merge this mapping otherwise "
+                                       "(a bug in oyl_upgrade)");
+            }
+        }
+        j++;
     }
     return OYL_OK;
 }
 
-/* How many keys mapping m has, merges applied, or SIZE_MAX if the tree can't
- * say (past its bound); *st on running out of memory */
+static oyl_status check_merges(upgrade *u, oyl_tree **trees[], int n) {
+    for (size_t k = 0; k < u->ndocs; k++) {
+        doc *d = &u->docs[k];
+        if (d->left) continue;
+        oyl_status st = spread_left(d);
+        if (st != OYL_OK) return st;
+        uint8_t *once = calloc(d->tree->len ? d->tree->len : 1, 1);
+        if (!once) return OYL_ERR_MEMORY;
+        st = check_merges_in(u, d, k, trees, n, once);
+        free(once);
+        if (st != OYL_OK) return st;
+    }
+    return OYL_OK;
+}
+
+/* How many keys mapping m has, merges applied; *st if the tree can't say
+ * (past its bound, OYL_ERR_LIMIT) or memory runs out */
 static size_t key_count(upgrade *u, const oyl_tree *t, uint32_t m, oyl_status *st) {
     const oyl_pair *pairs;
     size_t n;
     oyl_arena_reset(u->tmp);
     oyl_status s = oyl_node_entries(t, m, 0, u->tmp, &pairs, &n);
-    if (s == OYL_ERR_MEMORY) *st = s;
-    return s == OYL_OK ? n : SIZE_MAX;
+    if (s != OYL_OK && *st == OYL_OK) *st = s;
+    return s == OYL_OK ? n : 0;
 }
 
 /* Does each reader of the source see as many keys in each mapping as before?
@@ -1677,11 +1816,14 @@ static oyl_status check_key_counts(upgrade *u, oyl_tree **trees[], oyl_tree **in
             uint32_t j = 0;
             for (uint32_t i = 0; i < it->len; i++) {
                 if (d->plan[i].what == N_REMOVED) continue;
-                if (it->nodes[i].kind == OYL_NODE_MAPPING) {
+                /* one that merges one mapping and has no keys of its own has
+                 * as many as that one, counted on its own */
+                if (it->nodes[i].kind == OYL_NODE_MAPPING && merges_one(d, i) == NO_NODE) {
                     oyl_status st = OYL_OK;
                     size_t before = key_count(u, ir, i, &st), after = key_count(u, trees[r][k], j, &st);
+                    if (st == OYL_ERR_LIMIT) return too_costly(u, it->base + it->nodes[i].start);
                     if (st != OYL_OK) return st;
-                    if (before != SIZE_MAX && after != SIZE_MAX && before != after)
+                    if (before != after)
                         return fail(u, it->base + it->nodes[i].start,
                                     "after oyl_upgrade a reader sees another number of keys here "
                                     "(a bug in oyl_upgrade)");
@@ -1716,7 +1858,7 @@ static oyl_status check(upgrade *u, oyl_str out) {
         const reader *rd = r < u->nsrc ? &u->src[r] : &u->core;
         st = check_one(u, out, r < u->nsrc ? u->check[r] : oyl_dialect_yaml12(), rd, a, trees[r]);
     }
-    if (st == OYL_OK) st = check_merges(u, trees, n, a);
+    if (st == OYL_OK) st = check_merges(u, trees, n);
     if (st == OYL_OK && u->nsrc == 2) {
         in[1] = calloc(u->ndocs ? u->ndocs : 1, sizeof *in[1]);
         st = in[1] ? read_input(u, u->check[1], a, in[1]) : OYL_ERR_MEMORY;
@@ -1876,20 +2018,35 @@ static oyl_status run(upgrade *u, oyl_str *out) {
     u->eof_at = SIZE_MAX;
     for (size_t h = 0; h < u->nheard; h++)
         if (u->heard[h].msg == oyl_msg_eof_no_break) u->eof_at = u->heard[h].offset;
-    for (size_t k = 0; k < u->ndocs && !u->oom; k++) {
+    for (size_t k = 0; k < u->ndocs && !u->oom && !u->limit; k++) {
         doc *d = &u->docs[k];
+        const oyl_tree *t = d->tree;
         if (d->left) continue;
+        /* merges the tree couldn't work out can't be checked */
+        if (t->merges_costly) {
+            spend(u, UINT64_MAX, t->base);
+            break;
+        }
+        /* the tree's, times 16: a few passes over each mapping's keys, merged
+         * as the tree has them, for each reader, and again for keys undone */
+        u->budget = ((uint64_t)t->len * 16 + 100000) * 64;
+        free(u->mhashed);
+        u->mhashed = calloc(t->len ? t->len : 1, 1);
+        if (!u->mhashed) return OYL_ERR_MEMORY;
+        if (u->mkeys) memset(u->mkeys, 0xff, u->mkeys_cap * sizeof *u->mkeys);
+        u->mkeys_len = 0;
         if (u->ordered || u->merge_disagree)
-            for (uint32_t i = 0; i < d->tree->len; i++)
-                if (d->tree->nodes[i].kind == OYL_NODE_MAPPING && d->plan[i].what != N_REMOVED)
+            for (uint32_t i = 0; i < t->len && !u->oom && !u->limit; i++)
+                if (t->nodes[i].kind == OYL_NODE_MAPPING && d->plan[i].what != N_REMOVED)
                     merges(u, d, i);
-        for (uint32_t i = 0; i < d->tree->len && !u->oom; i++)
-            if (d->tree->nodes[i].kind == OYL_NODE_SCALAR && d->plan[i].what != N_REMOVED)
+        for (uint32_t i = 0; i < t->len && !u->oom && !u->limit; i++)
+            if (t->nodes[i].kind == OYL_NODE_SCALAR && d->plan[i].what != N_REMOVED)
                 decide(u, d, i);
         chomp_key(u, d);
-        key_clashes(u, d);
+        if (!u->limit) key_clashes(u, d);
     }
     if (u->oom) return OYL_ERR_MEMORY;
+    if (u->limit) return too_costly(u, u->limit_at);
     /* the rest, outside what those replaced */
     note_cover(u);
     for (size_t k = 0; k < u->ndocs && !u->oom; k++) {
@@ -1983,6 +2140,9 @@ oyl_status oyl_upgrade(oyl_parser *p, unsigned flags, oyl_str *out, const oyl_fi
     free(u.lines);
     free(u.scratch);
     free(u.cover);
+    free(u.mkeys);
+    free(u.mhashed);
+    free(u.mk);
     oyl_arena_free(u.tmp);
     return st;
 }

@@ -940,7 +940,9 @@ enum {
  *  never changes how many keys a mapping has to a reader of the source. The
  *  output is then read in every reader and YAML 1.2: if any scalar reads
  *  otherwise than decided, or a mapping has another number of keys,
- *  OYL_ERR_PARSE, never a file that reads otherwise.
+ *  OYL_ERR_PARSE, never a file that reads otherwise. Merges too costly to
+ *  check, past a bound that grows with the document as a tree's does
+ *  (oyl_node_entries()), are OYL_ERR_LIMIT.
  *
  *  @p out and @p fixes are in the parser's arena. Errors are reported as
  *  parse errors (oyl_parser_error(), oyl_parser_error_mark()); the

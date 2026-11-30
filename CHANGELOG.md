@@ -50,6 +50,27 @@
 
 ### Fixed
 
+- **`oyl_upgrade` no longer skips its checks when merges are costly.** Past
+  the tree's bound on working out merges, a key lookup answered "not found"
+  and the key counts were skipped, by the upgrade and by its own check of
+  the output. So a 32 KB file whose merges spent the bound came back OK
+  with a key PyYAML read as `{True: 2}` turned into `{True: 1, 'on': 2}`,
+  and a key go-yaml v2's merge overrides could go unreported. Such merges
+  are now `OYL_ERR_LIMIT`, as they are for a tree. Found in review.
+- **`oyl_upgrade` takes time in proportion to the file.** Five shapes took
+  time as the square of their size: keys written before a `<<` that merges
+  them (each looked up by rebuilding the merged mapping), more than eight
+  `<<` in a mapping, many mappings merging one anchor, a rewritten key in
+  an anchor merged into many mappings, and many documents. 255 KB took 10
+  seconds; each is now linear, or past a bound that grows with the
+  document `OYL_ERR_LIMIT`. Found in review.
+- **`oyl_upgrade` checks again a mapping whose merged key a later one left.**
+  A rewrite undone in a later mapping, as it would make two keys one there,
+  gave the key its old reading in an earlier mapping merging it too, which
+  wasn't looked at again. Small files were refused as "a bug in
+  oyl_upgrade" (`b: &b {n: 1}`, `m: {<<: *b, n: 2}`, `k: {<<: *b, no: 3}`)
+  that upgraded with `k` first; past the merge bound, the key count changed
+  without a word. Found in review.
 - **The eager parser delivers a document that a `---` ends, though the next
   one fails.** With a schema, merges or alias resolution, documents are
   parsed one at a time, and a document ended by the next one's `---` was
