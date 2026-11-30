@@ -2000,6 +2000,13 @@ static oyl_status check(upgrade *u, oyl_str out) {
         in[1] = calloc(u->ndocs ? u->ndocs : 1, sizeof *in[1]);
         st = in[1] ? read_input(u, u->check[1], a, in[1]) : OYL_ERR_MEMORY;
     }
+    /* a reader of the input or output whose merges are too costly to work
+     * out can't be checked: as the source's (run) */
+    for (size_t k = 0; k < u->ndocs && st == OYL_OK; k++)
+        for (int r = 0; r < n + 1 && st == OYL_OK; r++) {
+            const oyl_tree *t = r < n ? trees[r][k] : in[1] ? in[1][k] : NULL;
+            if (t && t->merges_costly) st = too_costly(u, u->docs[k].tree->base);
+        }
     if (st == OYL_OK) st = check_key_counts(u, trees, in);
     for (int r = 0; r < n; r++) {
         if (!trees[r]) continue;
