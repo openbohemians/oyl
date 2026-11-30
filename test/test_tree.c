@@ -455,7 +455,8 @@ static const char *KEYS_PYTHON =
     "ts:\n  2001-01-01T00:00:00Z: a\n  2000-12-31 19:00:00 -5: b\n  2001-01-01 00:00:00: c\n"
     "  2001-01-01: d\n  2001-01-01T00:00:00.1234567Z: e\n  2001-01-01T00:00:00.123456Z: f\n"
     "  2001-01-01 00:00:00.0: g\n"
-    "big:\n  9007199254740993: a\n  9007199254740992.0: b\n";
+    "big:\n  9007199254740993: a\n  9007199254740992.0: b\n"
+    "  9223372036854775808: c\n  9223372036854775808.0: d\n  1.0e+19: e\n  10000000000000000000: f\n";
 
 /* keys of tags go-yaml v2 doesn't resolve, and !!binary ones */
 static const char *KEYS_GOYAML2_TAGS =
@@ -579,7 +580,7 @@ static void test_keys(void) {
     check_entries(&x, "f", 0, "1.50=b .NaN=d .Inf=f");
     check_entries(&x, "ts", 0, "2000-12-31 19:00:00 -5=b 2001-01-01 00:00:00.0=g 2001-01-01=d "
                                "2001-01-01T00:00:00.123456Z=f");
-    check_entries(&x, "big", 0, "9007199254740993=a 9007199254740992.0=b");
+    check_entries(&x, "big", 0, "9007199254740993=a 9007199254740992.0=b 9223372036854775808.0=d 10000000000000000000=f");
     ASSERT(entries_status(&x, "n", OYL_ENTRIES_STRICT) == OYL_ERR_PARSE, "on and 1 repeat, in PyYAML");
     ASSERT(str_is(text_by_value(&x, "n", INT(1)), "d") && str_is(text_by_value(&x, "n", BOOL(true)), "d") &&
            str_is(text_by_value(&x, "n", FLOAT(1.0)), "d"), "1, true and 1.0 find on, in PyYAML");

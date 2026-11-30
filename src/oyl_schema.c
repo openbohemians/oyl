@@ -1195,11 +1195,13 @@ void oyl_pyyaml_key(oyl_key *k) {
         if (v->kind == OYL_VALUE_STR) return;   /* an int beyond 64 bits: by its text */
         if (v->kind == OYL_VALUE_BOOL) {
             *v = (oyl_value){ .kind = OYL_VALUE_INT, .as = { .i = v->as.b } };
-        } else if (v->kind == OYL_VALUE_FLOAT && isfinite(v->as.f) && v->as.f == floor(v->as.f)) {
-            double f = v->as.f;   /* -0.0 too: 0 */
-            if (f >= -9223372036854775808.0 && f < 9223372036854775808.0)
+        } else if (v->kind == OYL_VALUE_FLOAT) {
+            /* a whole one in range, -0.0 too (0): no floor(), as the
+             * library links without libm; NaN fails every comparison */
+            double f = v->as.f;
+            if (f >= -9223372036854775808.0 && f < 9223372036854775808.0 && (double)(int64_t)f == f)
                 *v = (oyl_value){ .kind = OYL_VALUE_INT, .as = { .i = (int64_t)f } };
-            else if (f > 0 && f < 18446744073709551616.0)
+            else if (f >= 9223372036854775808.0 && f < 18446744073709551616.0)
                 *v = (oyl_value){ .kind = OYL_VALUE_UINT, .as = { .u = (uint64_t)f } };
         }
         k->tag = OYL_TAG_INT;
