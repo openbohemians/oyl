@@ -779,6 +779,16 @@ text (`[?yes]` is a mapping to PyYAML), and to go-yaml v2 a `:` after plain
 text with no blank after it (`{on:}` has the key `on:`); and NEL, LS and
 PS anywhere.
 
+PyYAML's merge is modelled as YAML 1.1's merge type has it: a mapping's own
+keys win, then the earlier merges. PyYAML 6.0.4 drops a merged key already
+seen by the identity of its Python string, not its value, and Python keeps
+one copy of each one-character string: so in `<<: [*x, *y]`, or with `<<`
+twice, a key both give is the first one's value when it is one character
+and the later one's when it is longer. The upgrade doesn't follow this; a
+key rewritten to one character (`0b1` to `1`, under
+`OYL_UPGRADE_KEYS_KEEP_VALUE`) in mappings merged that way can change which
+value PyYAML gives.
+
 ---
 
 ## Scanner
