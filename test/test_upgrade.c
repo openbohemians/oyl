@@ -175,6 +175,15 @@ static void test_scalars(void) {
         { PYYAML,  0, "k: !!int 0o2000000000000000000000\n", "k: !!int 0o2000000000000000000000\n" },
         { PYYAML,  0, "k: 2000000000000000000000\n",    "k: 2000000000000000000000\n" },
         { PYYAML,  0, "k: 01_17777777777777777777777\n", "k: 0x27ffffffffffffffff\n" },
+        /* a key written twice, one int beyond 64 bits to the reader: both
+         * rewritten to one text, it stays one key, as within 64 bits
+         * (ClusterFuzzLite: the check counted such keys by their text) */
+        { PYYAML,  OYL_UPGRADE_KEYS_KEEP_VALUE, "0x1_0000_0000_0000_0000: a\n0x10000000000000000: b\n",
+                   "0x10000000000000000: a\n0x10000000000000000: b\n" },
+        { PYYAML,  OYL_UPGRADE_KEYS_KEEP_VALUE, "0017777777777777777777777: a\n017777777777777777777777: b\n",
+                   "0x7ffffffffffffffff: a\n0x7ffffffffffffffff: b\n" },
+        { PYYAML,  OYL_UPGRADE_KEYS_KEEP_VALUE, "<<: {0x1_0000_0000_0000_0000: a}\n0x10000000000000000: b\n",
+                   "<<: {0x10000000000000000: a}\n0x10000000000000000: b\n" },
         /* a sign before 0x or 0o, which YAML 1.2.2's Core reads as text
          * (found in review) */
         { PYYAML,  0, "a: -0x1F\nb: +0x1F\nc: -0o17\nd: 0x1F\n", "a: -31\nb: 0x1F\nc: \"-0o17\"\nd: 0x1F\n" },

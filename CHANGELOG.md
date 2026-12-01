@@ -65,12 +65,17 @@
   back unchanged, with nothing reported. Each reader's reading is now its
   value, worked out in time linear in the text (a base 60 one up to 1,024
   bytes), and the file becomes `0x10000000000000000`. One with no spelling
-  every reader reads alike, a negative octal one, is reported. Found in
-  review.
+  every reader reads alike, a negative octal one, is reported. A key
+  written twice so, `0x1_0000_0000_0000_0000` and `0x10000000000000000`,
+  one key to PyYAML, stays one when both become one text; the upgrade's
+  check of its output first counted such keys by their text, as trees
+  compare them, and refused the file. Found in review and by
+  ClusterFuzzLite.
 - **`oyl_upgrade` writes no sign before `0x` or `0o`.** Oyl's Core reads
   `-0x1F` as -31, as PyYAML and go-yaml v2 do, but YAML 1.2.2's Core reads
   a string there, so the file was left as it was. Such an int is written
-  in decimal now (`-31`), or without its `+` (`0x1F`). Found in review.
+  in decimal now (`-31`), or without its `+` (`0x1F`), and before a zero
+  without its `-` (`0x0`). Found in review and by ClusterFuzzLite.
 - **`oyl_upgrade` reports plain text in flow that libyaml reads
   otherwise.** In a flow collection libyaml takes a `?` or `:` starting a
   token as an indicator whatever follows, so `[?yes]` is `[{True: None}]`

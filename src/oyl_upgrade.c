@@ -134,7 +134,9 @@ struct upgrade {
     bool        oom;
 };
 
-static reading read_as(upgrade *u, const reader *r, oyl_str text, oyl_scalar_style style, oyl_str tag) {
+/* read_as, an int beyond 64 bits in arena a (u->big if NULL) */
+static reading read_in(upgrade *u, const reader *r, oyl_str text, oyl_scalar_style style, oyl_str tag,
+                       oyl_arena *a) {
     reading out = { 0 };
     oyl_value v;
     if (oyl_schema_value_of(r->schema, text, style, tag, &v) != OYL_OK) return out;
@@ -147,13 +149,18 @@ static reading read_as(upgrade *u, const reader *r, oyl_str text, oyl_scalar_sty
     }
     if (oyl_key_tag_eq(out.key.tag, OYL_TAG_INT) && out.key.value.kind == OYL_VALUE_STR) {
         bool oom = false;
-        if (!u->big && !(u->big = oyl_arena_new(4096))) oom = true;
-        oyl_str big = oom ? (oyl_str){ NULL, 0 } : oyl_schema_big_int(r->schema, text, style, tag, u->big, &oom);
+        if (!a && !u->big && !(u->big = oyl_arena_new(4096))) oom = true;
+        oyl_str big = oom ? (oyl_str){ NULL, 0 }
+                          : oyl_schema_big_int(r->schema, text, style, tag, a ? a : u->big, &oom);
         if (oom) u->oom = true;
         if (big.data) out.key.value.as.s = big;
         else out.vague = true;
     }
     return out;
+}
+
+static reading read_as(upgrade *u, const reader *r, oyl_str text, oyl_scalar_style style, oyl_str tag) {
+    return read_in(u, r, text, style, tag, NULL);
 }
 
 static bool grow(void **arr, size_t *cap, size_t need, size_t size) {
@@ -1932,15 +1939,94 @@ static oyl_status check_merges(upgrade *u, oyl_tree **trees[], int n) {
     return OYL_OK;
 }
 
-/* How many keys mapping m has, merges applied; *st if the tree can't say
- * (past its bound, OYL_ERR_LIMIT) or memory runs out */
-static size_t key_count(upgrade *u, const oyl_tree *t, uint32_t m, oyl_status *st) {
+/* The keys of a tree that a reader reads as ints beyond 64 bits, each
+ * numbered by its value (oyl_schema_big_int): a tree tells them apart by
+ * their text (oyl_node_entries), the upgrade by their value, as the
+ * readers do. Worked out once for each key, so that a mapping merged into
+ * many costs no more than its keys */
+typedef struct {
+    uint32_t *num;     /* by node: its number, 0 for none (or one too long to compare) */
+    uint64_t *seen;    /* by number: the last count that met it */
+    uint64_t  pass;
+} big_keys;
+
+typedef struct {
+    oyl_str  value;
+    uint32_t node;
+} big_key;
+
+static int by_value(const void *x, const void *y) {
+    return oyl_bytes_cmp(((const big_key *)x)->value, ((const big_key *)y)->value);
+}
+
+static void big_keys_free(big_keys *b) {
+    free(b->num);
+    free(b->seen);
+}
+
+static oyl_status number_big_keys(upgrade *u, const reader *r, const oyl_tree *t, big_keys *b) {
+    *b = (big_keys){ 0 };
+    big_key *at = NULL;
+    size_t n = 0, cap = 0;
+    uint32_t nums = 0;
+    oyl_arena *a = oyl_arena_new(4096);
+    b->num = calloc(t->len ? t->len : 1, sizeof *b->num);
+    if (!a || !b->num) u->oom = true;
+    for (uint32_t i = 0; i < t->len && !u->oom; i++) {
+        if (!(t->nodes[i].flags & OYL_NODE_KEY)) continue;
+        uint32_t k = oyl_node_target(t, i);   /* an alias: its node, read once */
+        if (t->nodes[k].kind != OYL_NODE_SCALAR || b->num[k]) continue;
+        b->num[k] = UINT32_MAX;
+        reading x = read_in(u, r, oyl_node_text(t, k), (oyl_scalar_style)t->nodes[k].style,
+                            explicit_tag(t, k), a);
+        if (u->oom || !x.ok || x.vague || x.key.value.kind != OYL_VALUE_STR ||
+            !oyl_key_tag_eq(x.key.tag, OYL_TAG_INT))
+            continue;
+        if (!grow((void **)&at, &cap, n + 1, sizeof *at)) u->oom = true;
+        else at[n++] = (big_key){ x.key.value.as.s, k };
+    }
+    if (!u->oom && n > 1) {
+        qsort(at, n, sizeof *at, by_value);
+        for (size_t i = 0; i < n; i++) {
+            if (!i || oyl_bytes_cmp(at[i - 1].value, at[i].value) != 0) nums++;
+            b->num[at[i].node] = nums;
+        }
+        if (!(b->seen = calloc((size_t)nums + 1, sizeof *b->seen))) u->oom = true;
+    }
+    free(at);
+    if (a) oyl_arena_free(a);
+    if (!u->oom && (!nums || nums == n)) {   /* no two alike: nothing to count once */
+        big_keys_free(b);
+        *b = (big_keys){ 0 };
+    } else if (!u->oom) {
+        for (uint32_t i = 0; i < t->len; i++)
+            if (b->num[i] == UINT32_MAX) b->num[i] = 0;
+    }
+    return u->oom ? OYL_ERR_MEMORY : OYL_OK;
+}
+
+/* How many keys mapping m has to the reader that numbered b, merges
+ * applied, those it reads as one int beyond 64 bits counted once: a key
+ * written twice, 0017 and 017 beyond 64 bits, stays one when both are
+ * rewritten to one text, as within 64 bits (ClusterFuzzLite). *st if the
+ * tree can't say (past its bound, OYL_ERR_LIMIT) or memory runs out */
+static size_t key_count(upgrade *u, const oyl_tree *t, big_keys *b, uint32_t m, oyl_status *st) {
     const oyl_pair *pairs;
-    size_t n;
+    size_t n, again = 0;
     oyl_arena_reset(u->tmp);
     oyl_status s = oyl_node_entries(t, m, 0, u->tmp, &pairs, &n);
-    if (s != OYL_OK && *st == OYL_OK) *st = s;
-    return s == OYL_OK ? n : 0;
+    if (s != OYL_OK) {
+        if (*st == OYL_OK) *st = s;
+        return 0;
+    }
+    b->pass++;
+    for (size_t i = 0; i < n && b->num; i++) {
+        uint32_t k = b->num[oyl_node_target(t, pairs[i].key)];
+        if (!k) continue;
+        if (b->seen[k] == b->pass) again++;
+        else b->seen[k] = b->pass;
+    }
+    return n - again;
 }
 
 /* Does each reader of the source see as many keys in each mapping as before?
@@ -1953,23 +2039,28 @@ static oyl_status check_key_counts(upgrade *u, oyl_tree **trees[], oyl_tree **in
         const oyl_tree *it = d->tree;
         for (int r = 0; r < u->nsrc; r++) {
             const oyl_tree *ir = r ? in[r][k] : it;
+            big_keys bi, bo;
+            oyl_status st = number_big_keys(u, &u->src[r], ir, &bi);
+            if (st == OYL_OK) st = number_big_keys(u, &u->src[r], trees[r][k], &bo);
+            else bo = (big_keys){ 0 };
             uint32_t j = 0;
-            for (uint32_t i = 0; i < it->len; i++) {
+            for (uint32_t i = 0; i < it->len && st == OYL_OK; i++) {
                 if (d->plan[i].what == N_REMOVED) continue;
                 /* one that merges one mapping and has no keys of its own has
                  * as many as that one, counted on its own */
                 if (it->nodes[i].kind == OYL_NODE_MAPPING && merges_one(d, i) == NO_NODE) {
-                    oyl_status st = OYL_OK;
-                    size_t before = key_count(u, ir, i, &st), after = key_count(u, trees[r][k], j, &st);
-                    if (st == OYL_ERR_LIMIT) return too_costly(u, it->base + it->nodes[i].start);
-                    if (st != OYL_OK) return st;
-                    if (before != after)
-                        return fail(u, it->base + it->nodes[i].start,
-                                    "after oyl_upgrade a reader sees another number of keys here "
-                                    "(a bug in oyl_upgrade)");
+                    size_t before = key_count(u, ir, &bi, i, &st), after = key_count(u, trees[r][k], &bo, j, &st);
+                    if (st == OYL_ERR_LIMIT) st = too_costly(u, it->base + it->nodes[i].start);
+                    else if (st == OYL_OK && before != after)
+                        st = fail(u, it->base + it->nodes[i].start,
+                                  "after oyl_upgrade a reader sees another number of keys here "
+                                  "(a bug in oyl_upgrade)");
                 }
                 j++;
             }
+            big_keys_free(&bi);
+            big_keys_free(&bo);
+            if (st != OYL_OK) return st;
         }
     }
     return OYL_OK;

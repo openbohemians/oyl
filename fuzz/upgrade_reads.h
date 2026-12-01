@@ -255,9 +255,43 @@ static int ur_cmp_u32(const void *x, const void *y) {
     return (a > b) - (a < b);
 }
 
+static int ur_cmp_str(const void *x, const void *y) {
+    return strcmp(*(char *const *)x, *(char *const *)y);
+}
+
+/* Do two of these keys read as one int beyond 64 bits? The tree tells
+ * such keys apart by their text (oyl_node_entries), its reader by their
+ * value, so it can't say which values the reader sees. One that can't be
+ * worked out might be any. True for memory too: it can't tell */
+static bool ur_big_twice(const oyl_tree *t, const oyl_pair *pairs, size_t n) {
+    char **v = malloc((n ? n : 1) * sizeof *v);
+    size_t nv = 0, vague = 0;
+    bool twice = false;
+    if (!v) return true;
+    for (size_t k = 0; k < n; k++) {
+        uint32_t key = oyl_node_target(t, pairs[k].key);
+        ur_taken x;
+        if (oyl_tree_nodes(t, NULL)[key].kind != OYL_NODE_SCALAR || !ur_take(t, key, false, &x) || !x.big ||
+            x.v.kind != OYL_VALUE_STR)
+            continue;
+        if (!(v[nv] = ur_big(x.v.as.s, x.py))) vague++;
+        else nv++;
+    }
+    if (vague) {
+        twice = nv + vague > 1;
+    } else if (nv > 1) {
+        qsort(v, nv, sizeof *v, ur_cmp_str);
+        for (size_t k = 1; k < nv && !twice; k++) twice = strcmp(v[k - 1], v[k]) == 0;
+    }
+    for (size_t k = 0; k < nv; k++) free(v[k]);
+    free(v);
+    return twice;
+}
+
 /* Mapping m's values to its tree's reader, merges applied, each through
  * map if given, sorted, into *vals (malloc'd). 0: done; 1: they can't be
- * had (memory); 2: one maps to no node; 3: merges too costly to work out */
+ * had (memory); 2: one maps to no node; 3: merges too costly to work out;
+ * 4: two keys read as one int beyond 64 bits (ur_big_twice) */
 static int ur_values(const oyl_tree *t, uint32_t m, const uint32_t *map, oyl_arena *ea,
                      uint32_t **vals, size_t *n) {
     const oyl_pair *pairs;
@@ -272,6 +306,7 @@ static int ur_values(const oyl_tree *t, uint32_t m, const uint32_t *map, oyl_are
         if (map && (v = map[v]) == OYL_NO_NODE) return 2;
         (*vals)[k] = v;
     }
+    if (ur_big_twice(t, pairs, *n)) return 4;
     qsort(*vals, *n, sizeof **vals, ur_cmp_u32);
     return 0;
 }
@@ -285,7 +320,8 @@ static const char *ur_fail(const char *what, const ur_reader *r, const oyl_tree 
 }
 
 /* Do mapping m of a and mapping n of b (a's m mapped through map, if given)
- * have the same values? NULL: yes, or they can't be had for memory */
+ * have the same values? NULL: yes, or they can't be had for memory, or
+ * the trees can't say (ur_big_twice) */
 static const char *ur_same_values(const oyl_tree *a, uint32_t m, const uint32_t *map,
                                   const oyl_tree *b, uint32_t n, oyl_arena *ea,
                                   const ur_reader *r, const char *what) {
@@ -295,6 +331,8 @@ static const char *ur_same_values(const oyl_tree *a, uint32_t m, const uint32_t 
     int sa = ur_values(a, m, map, ea, &va, &na), sb = sa == 0 ? ur_values(b, n, NULL, ea, &vb, &nb) : 0;
     if (sa == 2) why = ur_fail("a value the reader saw was commented out", r, a, m);
     else if (sa == 3 || sb == 3) why = ur_fail("merges too costly to work out, yet upgraded", r, a, m);
+    /* sa or sb 4: the trees can't say; each scalar is still compared, and
+     * oyl_upgrade counts such keys by value itself */
     else if (sa == 0 && sb == 0 && (na != nb || (na && memcmp(va, vb, na * sizeof *va) != 0)))
         why = ur_fail(what, r, a, m);
     free(va);
