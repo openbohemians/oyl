@@ -945,6 +945,10 @@ static void test_reads(void) {
          * it refuses */
         "!foo on", "!foo 1", "!foo <<", "!foo 2001-01-01", "!!merge on", "!!binary b24=",
         "!!binary MQ==", "!!binary PDw=", "!!binary b24",
+        /* ints beyond 64 bits, one value in other texts; PyYAML resolves
+         * a scalar tagged ! as if plain (found by fuzzing) */
+        "0x10000000000000000", "0x1_0000_0000_0000_0000", "! 0x10000000000000000",
+        "6_666666666666666666:0", "! 6_666666666666666666:0",
     };
     static const char *const forms[] = {
         "%s: a\n%s: b\n",

@@ -64,11 +64,15 @@ static bool ur_take(const oyl_tree *t, uint32_t i, bool ts_text, ur_taken *out) 
     memset(out, 0, sizeof *out);
     if (oyl_node_value(t, i, &out->v) != OYL_OK) return false;
     if (out->v.kind == OYL_VALUE_STR) {
+        const oyl_schema *sc = oyl_dialect_schema(oyl_tree_dialect(t));
         oyl_str tag = oyl_node_tag(t, i);
+        out->py = sc == oyl_schema_yaml11();
+        /* PyYAML resolves a scalar tagged ! as if plain, in any style:
+         * `! 0x10000000000000000` is an int to it (ClusterFuzzLite) */
+        if (out->py && tag.len == 1 && tag.data[0] == '!') tag = oyl_schema_resolve(sc, out->v.as.s, OYL_SCALAR_PLAIN);
         if (ur_str_eq(tag, OYL_TAG_INT) || ur_str_eq(tag, OYL_TAG_FLOAT)) out->cls = 1;
         else if (ur_str_eq(tag, OYL_TAG_TIMESTAMP) && !ts_text) out->cls = 2;
         out->big = ur_str_eq(tag, OYL_TAG_INT);
-        out->py = oyl_dialect_schema(oyl_tree_dialect(t)) == oyl_schema_yaml11();
     }
     return true;
 }
