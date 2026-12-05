@@ -322,6 +322,7 @@ static oyl_status parse_tree(oyl_parser *p, oyl_tree **tree, bool merges) {
     }
     t->schema = oyl_dialect_schema(t->dialect);
     t->merge = oyl_dialect_merge(t->dialect);
+    t->ts_text_keys = oyl_parser_ts_text_keys(p);
     t->implicit_start = e->implicit;
     t->plen = 1;
     builder b = { .p = p, .t = t, .base = t->base,
@@ -577,7 +578,13 @@ static bool key_of(const oyl_tree *t, uint32_t k, oyl_key *key) {
     oyl_status st = oyl_node_value(t, k, &v);
     if (st == OYL_ERR_MEMORY) return false;
     oyl_str text = oyl_node_text(t, k);
-    oyl_key_of(key, t->schema, oyl_node_tag(t, k), text, st, &v);
+    oyl_str tag = oyl_node_tag(t, k);
+    if (t->ts_text_keys && st == OYL_OK && oyl_key_tag_eq(oyl_key_tag(t->schema, tag, text), OYL_TAG_TIMESTAMP)) {
+        /* a string, as the reader hands it to a program (oyl_upgrade's read_in) */
+        *key = (oyl_key){ OYL_TAG_STR, { .kind = OYL_VALUE_STR, .as = { .s = text } } };
+        return true;
+    }
+    oyl_key_of(key, t->schema, tag, text, st, &v);
     return true;
 }
 

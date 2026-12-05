@@ -76,6 +76,17 @@
   a string there, so the file was left as it was. Such an int is written
   in decimal now (`-31`), or without its `+` (`0x1F`), and before a zero
   without its `-` (`0x0`). Found in review and by ClusterFuzzLite.
+- **`oyl_upgrade` keeps timestamps handed over as text apart.** Under
+  `OYL_UPGRADE_TIMESTAMPS_TEXT` a reader hands a program a timestamp as
+  its text, so `2001-1-1 1:01:01` and `2001-1-1<tab>1:01:01` are two keys
+  to it, though Python's datetimes, and Oyl's trees with PyYAML's schema,
+  make them one. The upgrade's check of its output compared such keys
+  through the trees and refused a correct file with a merge; it compares
+  their text now. With the reader unknown, a key that a later `<<` brings
+  again, one key only to go-yaml v2 (`2001-01-01` and `"2001-01-01"`), is
+  reported as go-yaml v2's merge overriding it, as one written alike is;
+  with timestamps as text the file was refused. Found by ClusterFuzzLite
+  and testing.
 - **`oyl_upgrade` reports plain text in flow that libyaml reads
   otherwise.** In a flow collection libyaml takes a `?` or `:` starting a
   token as an indicator whatever follows, so `[?yes]` is `[{True: None}]`

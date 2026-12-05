@@ -292,11 +292,30 @@ static bool ur_big_twice(const oyl_tree *t, const oyl_pair *pairs, size_t n) {
     return twice;
 }
 
-/* Mapping m's values to its tree's reader, merges applied, each through
- * map if given, sorted, into *vals (malloc'd). 0: done; 1: they can't be
- * had (memory); 2: one maps to no node; 3: merges too costly to work out;
- * 4: two keys read as one int beyond 64 bits (ur_big_twice) */
-static int ur_values(const oyl_tree *t, uint32_t m, const uint32_t *map, oyl_arena *ea,
+/* Is one of these keys a timestamp, to a PyYAML that hands programs a
+ * timestamp as its text? Its tree compares such keys by their instant, as
+ * Python does datetimes, so two of one instant written otherwise are one
+ * key to the tree and two to the reader: it can't say which values the
+ * reader sees (found by fuzzing) */
+static bool ur_ts_text_key(const oyl_tree *t, const oyl_pair *pairs, size_t n) {
+    if (oyl_dialect_schema(oyl_tree_dialect(t)) != oyl_schema_yaml11()) return false;
+    for (size_t k = 0; k < n; k++) {
+        uint32_t key = oyl_node_target(t, pairs[k].key);
+        ur_taken x;
+        if (oyl_tree_nodes(t, NULL)[key].kind == OYL_NODE_SCALAR && ur_take(t, key, false, &x) && x.cls == 2)
+            return true;
+    }
+    return false;
+}
+
+/* Mapping m's values to its tree's reader (one handing programs a
+ * timestamp as its text, if ts_text), merges applied, each through map if
+ * given, sorted, into *vals (malloc'd). 0: done; 1: they can't be had
+ * (memory); 2: one maps to no node; 3: merges too costly to work out; 4:
+ * the tree can't say, as two keys read as one int beyond 64 bits
+ * (ur_big_twice) or a key is a timestamp the reader has as text
+ * (ur_ts_text_key) */
+static int ur_values(const oyl_tree *t, uint32_t m, const uint32_t *map, bool ts_text, oyl_arena *ea,
                      uint32_t **vals, size_t *n) {
     const oyl_pair *pairs;
     oyl_arena_reset(ea);
@@ -310,7 +329,7 @@ static int ur_values(const oyl_tree *t, uint32_t m, const uint32_t *map, oyl_are
         if (map && (v = map[v]) == OYL_NO_NODE) return 2;
         (*vals)[k] = v;
     }
-    if (ur_big_twice(t, pairs, *n)) return 4;
+    if (ur_big_twice(t, pairs, *n) || (ts_text && ur_ts_text_key(t, pairs, *n))) return 4;
     qsort(*vals, *n, sizeof **vals, ur_cmp_u32);
     return 0;
 }
@@ -325,18 +344,19 @@ static const char *ur_fail(const char *what, const ur_reader *r, const oyl_tree 
 
 /* Do mapping m of a and mapping n of b (a's m mapped through map, if given)
  * have the same values? NULL: yes, or they can't be had for memory, or
- * the trees can't say (ur_big_twice) */
+ * the trees can't say (ur_values' 4) */
 static const char *ur_same_values(const oyl_tree *a, uint32_t m, const uint32_t *map,
                                   const oyl_tree *b, uint32_t n, oyl_arena *ea,
                                   const ur_reader *r, const char *what) {
     uint32_t *va = NULL, *vb = NULL;
     size_t na = 0, nb = 0;
     const char *why = NULL;
-    int sa = ur_values(a, m, map, ea, &va, &na), sb = sa == 0 ? ur_values(b, n, NULL, ea, &vb, &nb) : 0;
+    int sa = ur_values(a, m, map, r->ts_text, ea, &va, &na),
+        sb = sa == 0 ? ur_values(b, n, NULL, r->ts_text, ea, &vb, &nb) : 0;
     if (sa == 2) why = ur_fail("a value the reader saw was commented out", r, a, m);
     else if (sa == 3 || sb == 3) why = ur_fail("merges too costly to work out, yet upgraded", r, a, m);
     /* sa or sb 4: the trees can't say; each scalar is still compared, and
-     * oyl_upgrade counts such keys by value itself */
+     * oyl_upgrade counts such keys as the reader does itself */
     else if (sa == 0 && sb == 0 && (na != nb || (na && memcmp(va, vb, na * sizeof *va) != 0)))
         why = ur_fail(what, r, a, m);
     free(va);

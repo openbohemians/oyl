@@ -500,6 +500,12 @@ void              oyl_parser_warn(oyl_parser *p, oyl_warning code, oyl_mark mark
 /* The secret key of the hash tables the parser's documents fill, made the
  * first time one needs it */
 const oyl_hash_key *oyl_parser_hash_key(oyl_parser *p);
+/* Make the trees read from p compare timestamp keys by their text, as
+ * strings, as a reader that hands programs a timestamp as its text does:
+ * with PyYAML's schema two of one instant written otherwise are then two
+ * keys (oyl_upgrade's checks, for such a reader) */
+void              oyl_parser_set_ts_text_keys(oyl_parser *p, bool on);
+bool              oyl_parser_ts_text_keys(const oyl_parser *p);
 
 /* ── Trees, for oyl_json.c ───────────────────────────────── */
 
@@ -545,6 +551,8 @@ struct oyl_tree {
     struct oyl_merges *merges;      /* the pairs of mappings that merge, worked out
                                        as the tree is built (oyl_tree.c); NULL: none */
     bool               merges_costly; /* too costly to work out: lookups walk them */
+    bool               ts_text_keys;  /* timestamp keys compare by their text
+                                         (oyl_parser_set_ts_text_keys) */
     oyl_hash_key       hash_key;      /* its parser's, when it has merges */
 };
 

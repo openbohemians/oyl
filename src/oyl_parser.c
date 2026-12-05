@@ -205,6 +205,9 @@ struct oyl_parser {
     oyl_hash_key hash_key;
     bool         hash_keyed;
 
+    /* its trees' timestamp keys compare by their text (oyl_internal.h) */
+    bool         ts_text_keys;
+
     /* flow-as-key lookahead cache (see flow_is_block_key) */
     bool    fk_valid;
     size_t  fk_lo, fk_hi;   /* byte range of the last scanned collection */
@@ -5379,6 +5382,9 @@ const char *oyl_parser_input(const oyl_parser *p, size_t *len) {
 }
 int oyl_parser_depth_limit(const oyl_parser *p) { return p->max_depth > 0 ? p->max_depth : 0; }
 const oyl_schema *oyl_parser_schema(const oyl_parser *p) { return p->res_schema; }
+void oyl_parser_set_ts_text_keys(oyl_parser *p, bool on) { p->ts_text_keys = on; }
+bool oyl_parser_ts_text_keys(const oyl_parser *p) { return p->ts_text_keys; }
+
 const oyl_hash_key *oyl_parser_hash_key(oyl_parser *p) {
     if (!p->hash_keyed) {
         oyl_hash_key_new(&p->hash_key);

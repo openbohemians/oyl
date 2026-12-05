@@ -103,6 +103,8 @@ struct upgrade {
     const oyl_dialect *check[2];   /* the readers' dialects, to check the output */
     bool        ordered;    /* a reader merges in go-yaml v2's order: fix overrides */
     bool        merge_disagree;    /* readers merge otherwise: report overrides */
+    oyl_tree  **go_in;      /* then the input as go-yaml v2 reads it (merges) */
+    oyl_arena  *go_arena;
     bool        rereading;  /* the input a second time: warnings already told */
     doc        *docs;
     size_t      ndocs, docs_cap;
@@ -1081,9 +1083,14 @@ static bool comment_out(upgrade *u, doc *d, uint32_t m, uint32_t k, uint32_t v) 
 
 /* Keys written before a << whose merge has them: go-yaml v2 reads the
  * merged value, PyYAML and YAML 1.2 the written one. Each key is looked up
- * in the mappings each later << merges, by their keys hashed once. */
+ * in the mappings each later << merges, by their keys hashed once, as
+ * go-yaml v2 has them: with the reader unknown, in its tree (go_in), as
+ * PyYAML's may part keys go-yaml v2 makes one (2001-01-01 and
+ * "2001-01-01", found by testing). */
 static void merges(upgrade *u, doc *d, uint32_t m) {
     const oyl_tree *t = d->tree;
+    const oyl_tree *gt = u->go_in ? u->go_in[d - u->docs] : NULL;
+    const oyl_tree *lt = gt && gt->len == t->len ? gt : t;
     const oyl_node *nodes = t->nodes;
     uint32_t npairs = nodes[m].len;
     /* the << pairs' keys, usually none: then nothing to do */
@@ -1118,7 +1125,7 @@ static void merges(upgrade *u, doc *d, uint32_t m) {
         if (!(oyl_tree_merge_key(t, k) && mergeable(t, m, v))) {
             bool over = false;
             for (size_t j = later; j < nmk && !over && !u->limit; j++)
-                over = merged_in(u, t, u->mk[j] + nodes[u->mk[j]].span, k);
+                over = merged_in(u, lt, u->mk[j] + nodes[u->mk[j]].span, k);
             if (u->oom || u->limit) return;
             if (over) {
                 size_t at = t->base + nodes[k].start, to = t->base + nodes[v].end;
@@ -1779,12 +1786,21 @@ static oyl_status too_costly(upgrade *u, size_t at) {
 
 /* The output, read by dialect `dl` (reader `r`), against the plans: each
  * document's trees in `trees` */
+/* Does reader r's tree compare timestamp keys otherwise than r? PyYAML's
+ * compares them by their instant, as Python does datetimes; a PyYAML that
+ * hands programs a timestamp as its text compares that text, so its trees
+ * must too (oyl_parser_set_ts_text_keys). go-yaml v2's trees already do. */
+static bool ts_text_keys(const reader *r) {
+    return r->ts_text && r->schema->tagged == OYL_TAGGED_PYYAML;
+}
+
 static oyl_status check_one(upgrade *u, oyl_str out, const oyl_dialect *dl, const reader *r,
                             oyl_arena *a, oyl_tree **trees) {
     oyl_parser *q = oyl_parser_new(out.data, out.len, a);
     if (!q) return OYL_ERR_MEMORY;
     oyl_parser_copy_limits(q, u->p);
     oyl_parser_set_dialect(q, dl);
+    oyl_parser_set_ts_text_keys(q, ts_text_keys(r));
     for (size_t k = 0; k <= u->ndocs; k++) {
         oyl_tree *ot = NULL;
         oyl_status st = oyl_parse_tree(q, &ot);
@@ -2038,7 +2054,7 @@ static oyl_status check_key_counts(upgrade *u, oyl_tree **trees[], oyl_tree **in
         if (d->left) continue;
         const oyl_tree *it = d->tree;
         for (int r = 0; r < u->nsrc; r++) {
-            const oyl_tree *ir = r ? in[r][k] : it;
+            const oyl_tree *ir = in[r] ? in[r][k] : it;
             big_keys bi, bo;
             oyl_status st = number_big_keys(u, &u->src[r], ir, &bi);
             if (st == OYL_OK) st = number_big_keys(u, &u->src[r], trees[r][k], &bo);
@@ -2066,12 +2082,14 @@ static oyl_status check_key_counts(upgrade *u, oyl_tree **trees[], oyl_tree **in
     return OYL_OK;
 }
 
-/* The input's documents, as dialect dl reads them */
-static oyl_status read_input(upgrade *u, const oyl_dialect *dl, oyl_arena *a, oyl_tree **trees) {
+/* The input's documents, as dialect dl reads them for reader r */
+static oyl_status read_input(upgrade *u, const oyl_dialect *dl, const reader *r, oyl_arena *a,
+                             oyl_tree **trees) {
     oyl_parser *q = oyl_parser_new(u->in, u->len, a);
     if (!q) return OYL_ERR_MEMORY;
     oyl_parser_copy_limits(q, u->p);
     oyl_parser_set_dialect(q, dl);
+    oyl_parser_set_ts_text_keys(q, ts_text_keys(r));
     oyl_status st = OYL_OK;
     for (size_t k = 0; k < u->ndocs && st == OYL_OK; k++) st = oyl_parse_tree(q, &trees[k]);
     oyl_parser_free(q);
@@ -2090,15 +2108,23 @@ static oyl_status check(upgrade *u, oyl_str out) {
         st = check_one(u, out, r < u->nsrc ? u->check[r] : oyl_dialect_yaml12(), rd, a, trees[r]);
     }
     if (st == OYL_OK) st = check_merges(u, trees, n);
-    if (st == OYL_OK && u->nsrc == 2) {
-        in[1] = calloc(u->ndocs ? u->ndocs : 1, sizeof *in[1]);
-        st = in[1] ? read_input(u, u->check[1], a, in[1]) : OYL_ERR_MEMORY;
+    /* the input as the readers read it: the first's is the document's own
+     * tree, unless its timestamp keys compare otherwise (ts_text_keys);
+     * go-yaml v2's read already (go_in) */
+    for (int r = 0; r < u->nsrc && st == OYL_OK; r++) {
+        if (r == 0 && !ts_text_keys(&u->src[0])) continue;
+        if (r == 1 && u->go_in) {
+            in[1] = u->go_in;
+            continue;
+        }
+        in[r] = calloc(u->ndocs ? u->ndocs : 1, sizeof *in[r]);
+        st = in[r] ? read_input(u, u->check[r], &u->src[r], a, in[r]) : OYL_ERR_MEMORY;
     }
     /* a reader of the input or output whose merges are too costly to work
      * out can't be checked: as the source's (run) */
     for (size_t k = 0; k < u->ndocs && st == OYL_OK; k++)
-        for (int r = 0; r < n + 1 && st == OYL_OK; r++) {
-            const oyl_tree *t = r < n ? trees[r][k] : in[1] ? in[1][k] : NULL;
+        for (int r = 0; r < n + 2 && st == OYL_OK; r++) {
+            const oyl_tree *t = r < n ? trees[r][k] : in[r - n] ? in[r - n][k] : NULL;
             if (t && t->merges_costly) st = too_costly(u, u->docs[k].tree->base);
         }
     if (st == OYL_OK) st = check_key_counts(u, trees, in);
@@ -2107,9 +2133,10 @@ static oyl_status check(upgrade *u, oyl_str out) {
         for (size_t k = 0; k < u->ndocs; k++) oyl_tree_free(trees[r][k]);
         free(trees[r]);
     }
-    if (in[1]) {
-        for (size_t k = 0; k < u->ndocs; k++) oyl_tree_free(in[1][k]);
-        free(in[1]);
+    for (int r = 0; r < 2; r++) {
+        if (!in[r] || in[r] == u->go_in) continue;
+        for (size_t k = 0; k < u->ndocs; k++) oyl_tree_free(in[r][k]);
+        free(in[r]);
     }
     oyl_arena_free(a);
     return st;
@@ -2250,6 +2277,23 @@ static oyl_status run(upgrade *u, oyl_str *out) {
             u->merge_disagree = true;
         }
     }
+    /* readers that merge otherwise: go-yaml v2's tree says which keys a <<
+     * overrides to it (merges); one it can't read is checked below, and
+     * merges too costly to work out are refused below */
+    bool costly = false;
+    for (size_t k = 0; k < u->ndocs; k++) costly |= !u->docs[k].left && u->docs[k].tree->merges_costly;
+    if (u->merge_disagree && !costly) {
+        u->go_arena = oyl_arena_new(4096);
+        u->go_in = u->go_arena ? calloc(u->ndocs ? u->ndocs : 1, sizeof *u->go_in) : NULL;
+        if (!u->go_in) return OYL_ERR_MEMORY;
+        oyl_status st = read_input(u, u->check[1], &u->src[1], u->go_arena, u->go_in);
+        if (st == OYL_ERR_MEMORY) return st;
+        if (st != OYL_OK) {
+            for (size_t k = 0; k < u->ndocs; k++) oyl_tree_free(u->go_in[k]);
+            free(u->go_in);
+            u->go_in = NULL;
+        }
+    }
 
     /* decide: merges first, as what they comment out needs nothing else;
      * then scalars, and keys made equal */
@@ -2382,6 +2426,10 @@ oyl_status oyl_upgrade(oyl_parser *p, unsigned flags, oyl_str *out, const oyl_fi
     free(u.mkeys);
     free(u.mhashed);
     free(u.mk);
+    if (u.go_in)
+        for (size_t k = 0; k < u.ndocs; k++) oyl_tree_free(u.go_in[k]);
+    free(u.go_in);
+    if (u.go_arena) oyl_arena_free(u.go_arena);
     oyl_arena_free(u.tmp);
     if (u.big) oyl_arena_free(u.big);
     return st;

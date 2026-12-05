@@ -184,6 +184,12 @@ static void test_scalars(void) {
                    "0x7ffffffffffffffff: a\n0x7ffffffffffffffff: b\n" },
         { PYYAML,  OYL_UPGRADE_KEYS_KEEP_VALUE, "<<: {0x1_0000_0000_0000_0000: a}\n0x10000000000000000: b\n",
                    "<<: {0x10000000000000000: a}\n0x10000000000000000: b\n" },
+        /* two timestamps of one instant written otherwise: two keys to
+         * PyYAML handing them to programs as text, one to Python's
+         * datetimes; the check counted them as one (ClusterFuzzLite) */
+        { PYYAML,  OYL_UPGRADE_KEYS_KEEP_VALUE | OYL_UPGRADE_TIMESTAMPS_TEXT,
+                   "2001-1-1 1:01:01: a\n2001-1-1\t1:01:01: b\n<<: {c: d}\n",
+                   "2001-1-1 1:01:01: a\n2001-1-1\t1:01:01: b\n<<: {c: d}\n" },
         /* a sign before 0x or 0o, which YAML 1.2.2's Core reads as text
          * (found in review) */
         { PYYAML,  0, "a: -0x1F\nb: +0x1F\nc: -0o17\nd: 0x1F\n", "a: -31\nb: 0x1F\nc: \"-0o17\"\nd: 0x1F\n" },
@@ -964,17 +970,27 @@ static void test_reads(void) {
         "\xEF\xBB\xBF%%YAML 1.1\n---\n%s: a\n%s: b\n",
         "\xEF\xBB\xBF%s: a\n<<: {%s: b}\n",
     };
-    enum { NS = sizeof sp / sizeof *sp, NF = sizeof forms / sizeof *forms };
+    /* with OYL_UPGRADE_TIMESTAMPS_TEXT, timestamps: PyYAML handing them to
+     * programs as text has two of one instant written otherwise as two
+     * keys, where Python's datetimes are one (found by fuzzing) */
+    static const char *const tsp[] = {
+        "2001-1-1 1:01:01", "2001-1-1\t1:01:01", "2001-01-01 01:01:01", "2001-1-1 1:01:01-1",
+        "2001-1-1 2:01:01Z", "2001-01-01", "2001-01-01 0:00:00Z", "\"2001-01-01\"",
+        "! 2001-01-01", "!!timestamp 2001-1-1 1:01:01", "on",
+    };
+    enum { NS = sizeof sp / sizeof *sp, NTS = sizeof tsp / sizeof *tsp, NF = sizeof forms / sizeof *forms };
     unsigned long tried = 0, upgraded = 0, failed = 0;
     char y[128];
     for (int reader = UNKNOWN; reader <= GOYAML2; reader++) {
         const oyl_dialect *dl = reader == PYYAML ? oyl_dialect_yaml11()
                               : reader == GOYAML2 ? oyl_dialect_goyaml2() : NULL;
-        for (unsigned flags = 0; flags < 4; flags++)
+        for (unsigned flags = 0; flags < 8; flags++) {
+            const char *const *l = flags & OYL_UPGRADE_TIMESTAMPS_TEXT ? tsp : sp;
+            int nl = flags & OYL_UPGRADE_TIMESTAMPS_TEXT ? NTS : NS;
             for (int f = 0; f < NF; f++)
-                for (int i = 0; i < NS; i++)
-                    for (int j = 0; j < NS; j++) {
-                        size_t len = (size_t)snprintf(y, sizeof y, forms[f], sp[i], sp[j]);
+                for (int i = 0; i < nl; i++)
+                    for (int j = 0; j < nl; j++) {
+                        size_t len = (size_t)snprintf(y, sizeof y, forms[f], l[i], l[j]);
                         oyl_arena *a = oyl_arena_new(4096);
                         oyl_parser *p = oyl_parser_new(y, len, a);
                         if (dl) oyl_parser_set_dialect(p, dl);
@@ -991,6 +1007,7 @@ static void test_reads(void) {
                         oyl_parser_free(p);
                         oyl_arena_free(a);
                     }
+        }
     }
     ASSERT(upgraded == tried, "every one upgraded");
     ASSERT(failed == 0, "each reads as oyl_upgrade promises, read from outside");
