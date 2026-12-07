@@ -1,14 +1,14 @@
 {
   "total_executions": 18725764579,
-  "runs_counted": 1550,
+  "runs_counted": 1552,
   "first_run": "2026-09-24T14:28:34Z",
   "release": {
     "tag": "v1.4.0",
     "published": "2026-10-31T02:45:45Z"
   },
   "release_executions": 5695266103,
-  "release_runs": 1280,
-  "updated": "2026-12-07T09:13:39Z",
+  "release_runs": 1282,
+  "updated": "2026-12-07T09:43:51Z",
   "runs": {
     "37105328217": {
       "executions": 75464518,
@@ -6209,6 +6209,14 @@
     "47699132024": {
       "executions": 3339195,
       "created": "2026-12-06T20:40:51Z"
+    },
+    "47781975463": {
+      "executions": 0,
+      "created": "2026-12-07T08:36:48Z"
+    },
+    "47779917435": {
+      "executions": 0,
+      "created": "2026-12-07T08:23:32Z"
     }
   }
 }
