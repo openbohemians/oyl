@@ -762,7 +762,7 @@
         <div class="stat"><strong>308/308</strong><span>Valid suite cases</span></div>
         <div class="stat"><strong>94/94</strong><span>Invalid rejected</span></div>
         <div class="stat"><strong>1,987</strong><span>Tests</span></div>
-        <div class="stat"><strong>2&ndash;14&times;</strong><span><a href="#benchmarks" class="stat-link">Faster than libyaml</a></span></div>
+        <div class="stat"><strong>2&ndash;12&times;</strong><span><a href="#benchmarks" class="stat-link">Faster than libyaml</a></span></div>
       </div>
     </header>
 
@@ -848,7 +848,7 @@ while (oyl_parse_next(parser, &evt) == OYL_OK) {
       <p class="bench-method">
         All results were measured here with <code>make bench-compare</code>:
         Intel Core Ultra 7 155H, one core, GCC 16.2 <code>-O2</code>, median of 11
-        runs in each of 3 passes, October 2026. The real-file and long-text inputs
+        runs in each of 3 passes, December 2026. The real-file and long-text inputs
         are rapidyaml’s own benchmark files. All four are measured as event
         parsers: Oyl, libyaml 0.2.5, libfyaml 0.9.6, and rapidyaml 0.16 through its
         event parser with buffers reused between parses, its fastest mode, rather
@@ -955,25 +955,25 @@ while (oyl_parse_next(parser, &evt) == OYL_OK) {
       "groups": [
         {
           "title": "Real files, repeated to ~10 MB",
-          "note": "Test files from rapidyaml’s own benchmark suite, measured here. Oyl leads rapidyaml on all three: 2.0× on travis.yml, 1.4× on appveyor.yml and 2.3× on compile_commands.json.",
+          "note": "Test files from rapidyaml’s own benchmark suite, measured here. Oyl leads rapidyaml on all three: 1.8× on travis.yml, 1.3× on appveyor.yml and 2.0× on compile_commands.json.",
           "inputs": [
             {
               "name": "travis.yml",
               "detail": "Travis CI configuration",
               "mbps": {
-                "oyl": 836,
+                "oyl": 787,
                 "rapidyaml": 428,
-                "libfyaml": 178,
-                "libyaml": 144
+                "libfyaml": 176,
+                "libyaml": 142
               }
             },
             {
               "name": "appveyor.yml",
               "detail": "AppVeyor CI configuration",
               "mbps": {
-                "oyl": 580,
-                "rapidyaml": 422,
-                "libfyaml": 145,
+                "oyl": 547,
+                "rapidyaml": 424,
+                "libfyaml": 144,
                 "libyaml": 128
               }
             },
@@ -981,34 +981,34 @@ while (oyl_parse_next(parser, &evt) == OYL_OK) {
               "name": "compile_commands.json",
               "detail": "a compilation database",
               "mbps": {
-                "oyl": 2701,
-                "rapidyaml": 1199,
-                "libfyaml": 294,
-                "libyaml": 217
+                "oyl": 2442,
+                "rapidyaml": 1197,
+                "libfyaml": 291,
+                "libyaml": 213
               }
             }
           ]
         },
         {
           "title": "Generated input, 10 MB each",
-          "note": "Mostly short keys and values, where the cost per token dominates. Oyl leads rapidyaml by 1.1–1.6× and is 3.5–9.2× faster than libyaml and libfyaml.",
+          "note": "Mostly short keys and values, where the cost per token dominates. Oyl leads rapidyaml by 1.04–1.6× and is 3.4–8.8× faster than libyaml and libfyaml.",
           "inputs": [
             {
               "name": "Block YAML",
               "detail": "mappings and sequences",
               "mbps": {
-                "oyl": 314,
-                "rapidyaml": 245,
-                "libfyaml": 61,
-                "libyaml": 73
+                "oyl": 315,
+                "rapidyaml": 244,
+                "libfyaml": 60,
+                "libyaml": 72
               }
             },
             {
               "name": "Mixed YAML",
               "detail": "block, flow and quoted",
               "mbps": {
-                "oyl": 311,
-                "rapidyaml": 279,
+                "oyl": 301,
+                "rapidyaml": 289,
                 "libfyaml": 73,
                 "libyaml": 84
               }
@@ -1017,9 +1017,9 @@ while (oyl_parse_next(parser, &evt) == OYL_OK) {
               "name": "JSON",
               "detail": "an array of objects",
               "mbps": {
-                "oyl": 531,
-                "rapidyaml": 324,
-                "libfyaml": 58,
+                "oyl": 520,
+                "rapidyaml": 322,
+                "libfyaml": 59,
                 "libyaml": 69
               }
             },
@@ -1027,66 +1027,66 @@ while (oyl_parse_next(parser, &evt) == OYL_OK) {
               "name": "Config files",
               "detail": "comments, block scalars, anchors",
               "mbps": {
-                "oyl": 419,
-                "rapidyaml": 375,
-                "libfyaml": 102,
-                "libyaml": 120
+                "oyl": 403,
+                "rapidyaml": 381,
+                "libfyaml": 101,
+                "libyaml": 119
               }
             }
           ]
         },
         {
           "title": "Long text",
-          "note": "Multi-line scalars in each style, also from rapidyaml’s test files. Oyl copies them a line or a run at a time with SIMD: 2.4–8.9× rapidyaml, up to 14.5× libyaml.",
+          "note": "Multi-line scalars in each style, also from rapidyaml’s test files. Oyl copies them a line or a run at a time with SIMD: 2–7× rapidyaml, up to 11.6× libyaml.",
           "inputs": [
             {
               "name": "Literal block scalars",
               "detail": "literal style (|)",
               "mbps": {
-                "oyl": 3218,
-                "rapidyaml": 972,
-                "libfyaml": 282,
-                "libyaml": 276
+                "oyl": 2445,
+                "rapidyaml": 955,
+                "libfyaml": 277,
+                "libyaml": 273
               }
             },
             {
               "name": "Folded block scalars",
               "detail": "folded style (>)",
               "mbps": {
-                "oyl": 2108,
-                "rapidyaml": 878,
-                "libfyaml": 282,
-                "libyaml": 279
+                "oyl": 1701,
+                "rapidyaml": 870,
+                "libfyaml": 278,
+                "libyaml": 276
               }
             },
             {
               "name": "Double-quoted",
               "detail": "with escapes and line breaks",
               "mbps": {
-                "oyl": 3105,
-                "rapidyaml": 350,
-                "libfyaml": 327,
-                "libyaml": 214
+                "oyl": 2463,
+                "rapidyaml": 348,
+                "libfyaml": 325,
+                "libyaml": 212
               }
             },
             {
               "name": "Single-quoted",
               "detail": "with line breaks",
               "mbps": {
-                "oyl": 2873,
+                "oyl": 2205,
                 "rapidyaml": 366,
-                "libfyaml": 329,
-                "libyaml": 216
+                "libfyaml": 326,
+                "libyaml": 213
               }
             },
             {
               "name": "Plain",
               "detail": "multi-line, unquoted",
               "mbps": {
-                "oyl": 994,
-                "rapidyaml": 299,
+                "oyl": 858,
+                "rapidyaml": 297,
                 "libfyaml": 421,
-                "libyaml": 198
+                "libyaml": 199
               }
             }
           ]

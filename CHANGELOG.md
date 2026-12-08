@@ -33,13 +33,15 @@
 
   This is one pass over the input at the first `oyl_parse_next`, by the
   table lookup of Keiser and Lemire, with AVX2 or SSE4.2 chosen at load,
-  and no memory. It costs up to 4% on ASCII. On text that is mostly
-  non-ASCII, which Oyl reads several times faster, it costs 5 to 30% with
-  AVX2 and about twice that with SSE4.2, and on one very long non-ASCII
-  scalar 56% and 100%. Without either, ARM included, each character is
-  decoded: the same on ASCII, about 50 to 130% on non-ASCII text. The
-  emitter still writes invalid UTF-8 as it is given, which Oyl now refuses
-  to read back.
+  and no memory. On ASCII it costs up to 5% on structured input, 7% on
+  long plain scalars, and about 20% on long literal and quoted ones, which
+  Oyl reads at about 2.5 GB/s, where a second pass over the input weighs
+  most. On text that is mostly non-ASCII, which Oyl reads several times
+  faster, it costs 5 to 30% with AVX2 and about twice that with SSE4.2,
+  and on one very long non-ASCII scalar 56% and 100%. Without either, ARM
+  included, each character is decoded: the same on ASCII, about 50 to 130%
+  on non-ASCII text. The emitter still writes invalid UTF-8 as it is
+  given, which Oyl now refuses to read back.
 
 - **PyYAML's keys are Python's.** With `oyl_dialect_yaml11()` (PyYAML's
   types), keys are now equal as Python's `==` has them: `on`, `1` and `1.0`
