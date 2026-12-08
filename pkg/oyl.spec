@@ -1,5 +1,5 @@
 Name:           oyl
-Version:        1.4.0
+Version:        1.5.0
 Release:        1%{?dist}
 Summary:        Fast, minimal, zero-copy YAML 1.2 parser and emitter library in C11
 
@@ -57,6 +57,32 @@ make test test-schema test-emitter test-merge test-resolve test-errors \
 %{_libdir}/pkgconfig/oyl.pc
 
 %changelog
+* Tue Dec 08 2026 Thomas Sawyer <transfire@gmail.com> - 1.5.0-1
+- Malformed UTF-8 is refused, at the exact byte, as are C1 controls but
+  NEL, U+FFFE and U+FFFF outside a quoted scalar. One pass over the
+  input with AVX2 or SSE4.2: up to 5% on structured ASCII, about 20% on
+  long literal and quoted scalars.
+- With the yaml11 dialect (PyYAML's types), keys are equal as Python's
+  == has them: on, 1 and 1.0 are one key, and a timestamp is its
+  instant.
+- oyl_emitter_take hands over a stream's output after each document, so
+  a stream of many documents is held one document at a time.
+- Ten fixes to YAML 1.2 parsing, most found by fuzzing: input YAML 1.2,
+  libyaml and libfyaml refuse is an error now ([>=1.0] among it: quote
+  it), input Oyl read wrongly is read right, the depth limit counts a
+  flow pair's mapping, and the documents before an error are delivered
+  with a schema or merges too.
+- With the goyaml2 dialect, a timestamp key, a key of a tag go-yaml v2
+  doesn't resolve and a !!binary key are the string go-yaml v2 makes of
+  them.
+- oyl_upgrade: 28 fixes, found in review and by fuzzing it. It reports
+  NEL, LS and PS (OYL_FIX_BREAK), ints beyond 64 bits and plain text in
+  flow that libyaml reads otherwise; it no longer drops a key that a
+  rewrite made equal to another, nor refuses the correct files fuzzing
+  found failing its check; and it takes time in proportion to the file.
+- API and ABI compatible with 1.0: the runtime library is still
+  liboyl.so.1.
+
 * Fri Oct 30 2026 Thomas Sawyer <transfire@gmail.com> - 1.4.0-1
 - oyl_upgrade: a YAML 1.1 file made YAML 1.2 in place. Only what a
   1.2 reader reads otherwise is rewritten, the rest kept byte for byte,

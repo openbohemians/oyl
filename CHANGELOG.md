@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 (2026-12-08)
+
+Malformed UTF-8 is an error now, PyYAML's dialect compares keys as
+Python's `==` does, and the emitter can hand over its output after each
+document. Ten fixes to YAML 1.2 parsing, most found by fuzzing, make input
+that YAML 1.2, libyaml and libfyaml refuse an error (`[>=1.0]` among it:
+quote it), or read it right; two make go-yaml v2's dialect key as go-yaml
+v2 does; and 28 to `oyl_upgrade`, found in review and by fuzzing it, make
+it report what it missed, keep the keys it dropped, and take time in
+proportion to the file. Parsing long literal and quoted scalars is about
+20% slower, the cost of the UTF-8 check. Programs built against 1.0 keep
+compiling and working: the API only grows (`oyl_emitter_take`,
+`OYL_FIX_BREAK`), and the ABI is unchanged (`liboyl.so.1`).
 
 ### Added
 
