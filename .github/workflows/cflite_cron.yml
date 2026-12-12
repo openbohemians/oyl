@@ -18,7 +18,10 @@ jobs:
       uses: google/clusterfuzzlite/actions/run_fuzzers@v1
       with:
         github-token: ${{ secrets.GITHUB_TOKEN }}
-        fuzz-seconds: 600
+        # The limit on the merge, not a run time: a pruned corpus merges in
+        # minutes. 600 s timed out every day from 2026-11-21 on a corpus the
+        # back-to-back batch runs had grown to 346,000 inputs.
+        fuzz-seconds: 10800
         mode: 'prune'
   Coverage:
     runs-on: ubuntu-latest
